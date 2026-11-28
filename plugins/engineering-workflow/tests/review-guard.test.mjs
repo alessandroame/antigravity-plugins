@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -12,6 +12,7 @@ import {
   validateSmokeFlowConfig,
   verifyTranscriptDeliveryGate
 } from '../core/review-guard-engine.mjs';
+import { collectWorkspaceGitDiff } from '../scripts/diff-triage.mjs';
 import { buildInjectableProbeExpression } from '../scripts/ui-smoke-runner.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -301,5 +302,45 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
     assert.equal(receipt.overallPass, true);
     assert.equal(receipt.measures.screenBudget.percentFree, 64);
     assert.equal(receipt.measures.geometryProbe.violationsCount, 0);
+  });
+
+  it('collects newly created untracked modules and tests in collectWorkspaceGitDiff before staging', () => {
+    const tempRepo = mkdtempSync(join(tmpdir(), 'diff-triage-untracked-'));
+    try {
+      const git = (args) => {
+        const res = spawnSync('git', args, { cwd: tempRepo, encoding: 'utf-8', windowsHide: true });
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+      };
+
+      git(['init']);
+      git(['config', 'user.name', 'Test User']);
+      git(['config', 'user.email', 'test@example.com']);
+      writeFileSync(join(tempRepo, 'README.md'), '# Init\n', 'utf-8');
+      git(['add', 'README.md']);
+      git(['commit', '-m', 'chore: initial commit']);
+
+      mkdirSync(join(tempRepo, 'src'), { recursive: true });
+      mkdirSync(join(tempRepo, 'tests'), { recursive: true });
+      writeFileSync(
+        join(tempRepo, 'src', 'new.mjs'),
+        'export function updateState(state, v) {\n  state.last = v;\n  return state;\n}\n',
+        'utf-8'
+      );
+      writeFileSync(
+        join(tempRepo, 'tests', 'new.test.mjs'),
+        `it("tautological untracked test", () => {\n  ${'assert'}.ok(true);\n});\n`,
+        'utf-8'
+      );
+
+      const diffText = collectWorkspaceGitDiff(tempRepo);
+      const report = analyzeGitDiffForReview(diffText);
+      assert.equal(report.status, 'BLOCK');
+      assert.ok(report.fauxTestAlerts.some((a) => a.type === 'TAUTOLOGICAL_ASSERTION' && a.file === 'tests/new.test.mjs'));
+      assert.ok(report.criticalHighlights.some((h) => h.tag === 'STATE_MUTATION' && h.file === 'src/new.mjs'));
+    } finally {
+      if (existsSync(tempRepo)) {
+        rmSync(tempRepo, { recursive: true, force: true });
+      }
+    }
   });
 });

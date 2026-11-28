@@ -1,0 +1,11 @@
+{
+  "name": "night-shift",
+  "displayName": "Night Shift — Esecuzione Autonoma Notturna (Skizzo + Review-Diff)",
+  "description": "Orchestra lavorazioni lunghe e notturne in worktree Git isolato combinando /skizzo --mediator (arbitraggio architetturale) e /review-diff (Blind Diff Critic) con commit atomici per lotto, rollback su circuito chiuso a 2 cicli, report mattutino e 0 B di regole inline.",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "/goal /night-shift Progetta e implementa in autonomia notturna i lotti richiesti su worktree isolato",
+    "/night-shift Esegui questa lavorazione complessa con pre-flight iniziale, skizzo --mediator e audit cieco per ogni lotto",
+    "/night-shift --no-preflight Avvia subito la sessione autonoma con commit atomici e report finale"
+  ]
+}

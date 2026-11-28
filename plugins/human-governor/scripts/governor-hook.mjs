@@ -71,7 +71,12 @@ export function loadGovernorState(stateFile) {
 }
 
 const SUBAGENT_SIGNATURE_RX =
-  /Skill Attive \((?:Alpha|Beta|Gamma)\)|Agisci esclusivamente come \*\*Subagent|Sei \*\*Subagent (?:Alpha|Beta|Gamma)|Subagent (?:Alpha|Beta|Gamma)\b|Dialectical Mediator & Conflict Resolver|You have been spawned as a subagent|<subagent_context>|Oracolo (?:di Test )?(?:Tecnico|di Dominio)|\[Message\] timestamp=[^\]]+sender=[0-9a-f-]{36}/i;
+  /Skill Attive \((?:Alpha|Beta|Gamma|Delta|Epsilon)(?:\s*-[^)]+)?\)|Agisci esclusivamente come \*\*Subagent|Agisci come \*\*Blind Diff Critic\*\*|Blind Diff Critic\b|Sei \*\*Subagent (?:Alpha|Beta|Gamma|Delta|Epsilon)|Subagent (?:Alpha|Beta|Gamma|Delta|Epsilon)\b|Dialectical Mediator & Conflict Resolver|You have been spawned as a subagent|<subagent_context>|Oracolo (?:di Test )?(?:Tecnico|di Dominio)|\[Message\] timestamp=[^\]]+sender=[0-9a-f-]{36}/i;
+
+export function isAutonomousDelegationPrompt(promptText) {
+  if (typeof promptText !== 'string') return false;
+  return /^\s*(?:\/goal(?:\s+|$)|\/night-shift(?:\s+|$))/i.test(promptText);
+}
 
 export function isSubagentTranscriptHead(headText) {
   if (typeof headText !== 'string' || !headText) return false;
@@ -207,6 +212,10 @@ async function main() {
 
   const promptText = typeof payload.prompt === 'string' ? payload.prompt : '';
   if (isSubagentTranscriptHead(promptText) || isSubagentTranscriptHead(rawInput)) {
+    process.stdout.write('{}\n');
+    process.exit(0);
+  }
+  if (isAutonomousDelegationPrompt(promptText)) {
     process.stdout.write('{}\n');
     process.exit(0);
   }

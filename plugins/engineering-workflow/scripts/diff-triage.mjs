@@ -8,6 +8,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeGitDiffForReview } from '../core/review-guard-engine.mjs';
@@ -51,6 +52,72 @@ function parseCliArgs(argv) {
   return opts;
 }
 
+const MAX_UNTRACKED_FILE_BYTES = 262144;
+
+/**
+ * Synthesizes unified diff blocks for untracked non-ignored files so
+ * diff-triage inspects newly created modules and tests before `git add`.
+ * @param {string} repoPath
+ * @returns {string}
+ */
+export function collectUntrackedUnifiedDiff(repoPath) {
+  const lsRes = spawnSync('git', ['ls-files', '--others', '--exclude-standard'], {
+    cwd: repoPath,
+    encoding: 'utf-8',
+    timeout: 10000,
+    maxBuffer: 5 * 1024 * 1024,
+    windowsHide: true
+  });
+  if (lsRes.status !== 0 || !lsRes.stdout) {
+    return '';
+  }
+
+  const blocks = [];
+  const rawPaths = lsRes.stdout
+    .split(/\r?\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  for (const rawRel of rawPaths) {
+    const rel = rawRel.replace(/\\/g, '/');
+    const fullPath = join(repoPath, rawRel);
+    if (!existsSync(fullPath)) continue;
+
+    let st;
+    try {
+      st = statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!st.isFile() || st.size > MAX_UNTRACKED_FILE_BYTES) continue;
+
+    let buf;
+    try {
+      buf = readFileSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (buf.includes(0)) continue;
+
+    const text = buf.toString('utf-8');
+    if (text.length === 0) continue;
+
+    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+    blocks.push(
+      [
+        `diff --git a/${rel} b/${rel}`,
+        'new file mode 100644',
+        '--- /dev/null',
+        `+++ b/${rel}`,
+        `@@ -0,0 +1,${lines.length} @@`,
+        ...lines.map((line) => `+${line}`)
+      ].join('\n')
+    );
+  }
+
+  return blocks.join('\n');
+}
+
 export function collectWorkspaceGitDiff(repoPath, options = {}) {
   const gitArgs = options.stagedOnly
     ? ['diff', '--cached', '--unified=1']
@@ -64,7 +131,8 @@ export function collectWorkspaceGitDiff(repoPath, options = {}) {
     windowsHide: true
   });
 
-  if (res.status !== 0 && !res.stdout) {
+  let trackedDiff = res.stdout || '';
+  if (res.status !== 0 && !trackedDiff) {
     // Fallback for repos without commits yet
     const fallback = spawnSync('git', ['diff', '--unified=1'], {
       cwd: repoPath,
@@ -73,10 +141,15 @@ export function collectWorkspaceGitDiff(repoPath, options = {}) {
       maxBuffer: 10 * 1024 * 1024,
       windowsHide: true
     });
-    return fallback.stdout || '';
+    trackedDiff = fallback.stdout || '';
   }
 
-  return res.stdout || '';
+  if (options.stagedOnly) {
+    return trackedDiff;
+  }
+
+  const untrackedDiff = collectUntrackedUnifiedDiff(repoPath);
+  return [trackedDiff.trimEnd(), untrackedDiff.trimEnd()].filter(Boolean).join('\n');
 }
 
 function printHumanReport(report, repoPath) {

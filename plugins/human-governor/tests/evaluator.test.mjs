@@ -9,6 +9,10 @@ import {
   computeContinuousStreakMinutes,
   countContextSwitches
 } from '../core/evaluator.mjs';
+import {
+  isAutonomousDelegationPrompt,
+  isSubagentTranscriptHead
+} from '../scripts/governor-hook.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -87,5 +91,17 @@ describe('Human Governor Headless Core (core/evaluator.mjs)', () => {
       nowMs
     ];
     assert.equal(computeContinuousStreakMinutes(timestampsWithBreak, nowMs, 20), 100);
+  });
+
+  it('exempts autonomous /goal and /night-shift prompts and recognizes Blind Diff Critic and Delta/Epsilon subagents', () => {
+    assert.equal(isAutonomousDelegationPrompt('/goal refactor module'), true);
+    assert.equal(isAutonomousDelegationPrompt('/night-shift --no-preflight fix bug'), true);
+    assert.equal(isAutonomousDelegationPrompt('/goal /night-shift --no-preflight run lots'), true);
+    assert.equal(isAutonomousDelegationPrompt('correggi questo bug adesso'), false);
+
+    assert.equal(isSubagentTranscriptHead('Agisci come **Blind Diff Critic** in sola lettura'), true);
+    assert.equal(isSubagentTranscriptHead('Skill Attive (Delta - Security): review-diff'), true);
+    assert.equal(isSubagentTranscriptHead('Skill Attive (Epsilon - Perf): telemetry'), true);
+    assert.equal(isSubagentTranscriptHead('Richiesta normale utente'), false);
   });
 });

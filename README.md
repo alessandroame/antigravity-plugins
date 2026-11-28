@@ -35,6 +35,7 @@ L'ecosistema `antigravity-plugins` applica i principi di **ingegneria del softwa
 | **`pattern-harvester`** | Scoperta periodica non intrusiva di pattern ricorrenti nelle lavorazioni e nelle interazioni (`transcript.jsonl`, n-grammi RLE di tool, scheletri CLI e cluster lessicali) con filtro anti-collisione sul catalogo attivo, calcolo ROI KLM/GOMS e generazione di scaffold `SKILL.md` o `plugin.json`. | Regola attiva (`rules/AGENTS.md`), Skill (`/pattern-harvester`), Hook `Stop` (`periodic-harvester-hook.mjs`), Core (`harvester-engine.mjs`), CLI (`pattern-harvester.mjs`) | [Leggi README](./plugins/pattern-harvester/README.md) |
 | **`mapek`** | Supervisore sempre attivo a consenso umano dei processi di interazione Umano-AI (Monitor, Analyze, Plan, Gate Umano, Execute, Knowledge): rileva attriti multi-sessione, sintetizza Controlli `L3`, Agenti isolati `agents/*.md` (`L2c`), Skill o Regole, pota le regole inefficaci dopo 10 sessioni e comunica in Semantic Drill-Down chiedendo sempre conferma prima di agire. | Regola attiva (`rules/AGENTS.md`), Subagent (`agents/mapek-analyst.md`), Skill (`/mapek`), Hooks `PreInvocation` + `Stop`, Core (`trajectory-analyzer`, `primitive-router`, `mastery-ledger`) | [Leggi README](./plugins/mapek/README.md) |
 | **`adaptive-router`** | Routing dinamico Prompt-to-Model+Mode su LUT a 6 archetipi (`R1..R6` su `LOW`, `MEDIUM`, `HIGH`), banner immediato a `0` token sui cambi modello UI, conferma a 1 click e calibrazione roster `una tantum`. | Regola attiva (`rules/AGENTS.md`), Skill (`/model-router`), Hooks `PreInvocation` + `Stop`, Core (`router-engine.mjs`), CLI (`model-router.mjs`) | [Leggi README](./plugins/adaptive-router/README.md) |
+| **`night-shift`** | Orchestrazione autonoma per sessioni lunghe e notturne (`/night-shift`, componibile con `/goal`) in worktree Git isolato: combina `skizzo --mediator` e `/review-diff` (`Blind Diff Critic`) con commit atomici per lotto, rollback su circuito chiuso a 2 cicli e report mattutino. | Skill pura (`/night-shift`, `0` B regole inline), Core (`night-shift-engine.mjs`), CLI (`night-shift.mjs`) | [Leggi README](./plugins/night-shift/README.md) |
 
 ---
 
@@ -115,6 +116,11 @@ L'ecosistema `antigravity-plugins` applica i principi di **ingegneria del softwa
 - **Cosa fa**: Mantiene il roster dinamico delle famiglie Gemini/Orchestrator (`swarm{action:"models"}`, calibrazione documentale `una tantum`), emette banner immediati `metadata.user_markdown` a `0` token sui cambi modello/modalità in UI e propone in 1 click l'upgrade via `invoke_subagent` (`self`/`research`) sui turni sottodimensionati (`UNDERPROVISIONED_UI_MODEL`), restando silenzioso sui turni allineati (`/model-router`).
 - **Guida completa**: [`plugins/adaptive-router/README.md`](./plugins/adaptive-router/README.md)
 
+### 16. `night-shift`
+- **Goal**: Orchestrare sessioni lunghe o notturne autonome su worktree Git isolato combinando `skizzo --mediator` e `/review-diff` (`Blind Diff Critic`) con zero regole inline always-on.
+- **Cosa fa**: Dopo un unico Pre-Flight iniziale (saltabile con `--no-preflight`), scompone il lavoro in un DAG di lotti atomici, fissa gli invarianti con `skizzo --mediator`, verifica ogni lotto tramite suite di test, `diff-triage.mjs` e `Blind Diff Critic` prima di eseguire il commit locale sul branch `night/<YYYY-MM-DD>-<slug>`, applica il rollback dopo `2` cicli di correzione falliti saltando le sole dipendenze collegate e produce un report mattutino pronto per ispezione e merge su `main`.
+- **Guida completa**: [`plugins/night-shift/README.md`](./plugins/night-shift/README.md)
+
 ---
 
 ## Struttura del Repository
@@ -134,6 +140,7 @@ antigravity-plugins/
 │   ├── execution-guard/               # Anti-freeze, watchdog e circuit breaker salva-token
 │   ├── human-governor/                # Guardia WIP concorrenti (/focus-audit) e coprifuoco
 │   ├── laws-of-ux/                    # Regole ed ergonomia basate sulle 30 Laws of UX
+│   ├── night-shift/                   # Sessioni autonome notturne (/night-shift: skizzo + review-diff)
 │   ├── pattern-harvester/             # Scoperta periodica pattern (/pattern-harvester) e scaffold ROI
 │   ├── proactive-mentorship/          # Scrutinio critico e prompt refactoring
 │   ├── skizzo/                        # Dual-Track dialettico Tecnico vs Dominio (/skizzo)
