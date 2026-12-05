@@ -4,6 +4,18 @@ Questo documento traccia la cronologia consolidata delle decisioni architettural
 
 ---
 
+## [2026-10-30] Plugin Supervisore Sempre Attivo `mapek` v1.0.0 (Human-Gated MAPE-K, Subagent `L2c` `agents/*.md`) e Protocollo Semantic Drill-Down (`L0 -> L1 -> L2`)
+- **Dettagli**: [`.agents/worklog.d/2026-10-30_mapek-supervisor-and-semantic-drill-down.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-10-30_mapek-supervisor-and-semantic-drill-down.md)
+- **Sintesi**: Creato il supervisore sempre attivo [`mapek`](file:///c:/github/antigravity-plugins/plugins/mapek/README.md) (`trajectory-analyzer.mjs`, `primitive-router.mjs`, `mastery-ledger.mjs`, consenso `--confirm-user-approval`, `87/87` test verdi) e codificato lo standard globale **Semantic Drill-Down (`L0 -> L1 -> L2`)** in `engineering-sobriety/rules/AGENTS.md`.
+
+---
+
+## [2026-10-28] Progettazione e Implementazione Plugin `pattern-harvester` v1.0.0 (Mining Periodico Pattern Operativi, ROI KLM/GOMS e Scaffolding `/pattern-harvester`)
+- **Dettagli**: [`.agents/worklog.d/2026-10-28_pattern-harvester-plugin.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-10-28_pattern-harvester-plugin.md)
+- **Sintesi**: Creato [`pattern-harvester`](file:///c:/github/antigravity-plugins/plugins/pattern-harvester/README.md) (`harvester-engine.mjs`, `periodic-harvester-hook.mjs`, `--scaffold <patternId>`) con mining multi-canale, deduplicazione e matrice ROI KLM/GOMS.
+
+---
+
 ## [2026-10-21] Collaudo Browser Gate 4 (`ui-geometry-probe.js`) e Ricevuta Visiva a 4 Misure (`engineering-workflow`, `laws-of-ux`)
 - **Dettagli**: [`.agents/worklog.d/2026-10-21_ui-geometry-probe-and-4-measure-receipt.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-10-21_ui-geometry-probe-and-4-measure-receipt.md)
 - **Sintesi**: Introdotta la sonda browser `ui-geometry-probe.js` (`2/2 test PASS` in `ui-geometry-probe.test.mjs`) e la **Ricevuta Oggettiva a 4 Misure** (Budget schermo `>= 60%`, Gerarchia 3s + `nowrap` unità, Sonda `violations: 0`, Flusso `Prima -> Click -> Dopo` visibile senza scroll), vietando i giudizi generici "a occhio" e le quote artificiali di difetti (`0 modifiche` se già conforme).

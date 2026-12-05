@@ -14,6 +14,14 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-05 — Rilevatore Comportamentale `anti-ricettoni`, Test Asincroni `task-<id>` & Audit Cieco (`9b31d01`)
+- **Tipo**: Rilevamento Loop Comportamentali `L3`, Hardening Hook `Stop` & Regola Anti-Calchi (`plugins/engineering-sobriety/`, `plugins/engineering-workflow/`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-05_anti-ricettoni-behavioral-retry-detector.md`](./.agents/worklog.d/2026-12-05_anti-ricettoni-behavioral-retry-detector.md)
+- **Sintesi**:
+  - Introdotto [`analyzeTranscriptRetryLoops`](./plugins/engineering-sobriety/core/anti-ricettoni-engine.mjs) (finestre senza `PASS`, `retryDigestJson` comment-stripped, `--transcript` in [`anti-ricettoni-diff.mjs`](./plugins/engineering-sobriety/scripts/anti-ricettoni-diff.mjs)) + regola `No Literal English Calques` in [`AGENTS.md`](./plugins/engineering-sobriety/rules/AGENTS.md); risolti `task-<id>` asincroni, `args.Edits` e i `5` bug P0 / `5` P1 emersi dall'audit cieco in [`review-guard-engine.mjs`](./plugins/engineering-workflow/core/review-guard-engine.mjs) e [`delivery-gate-hook.mjs`](./plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) (`174/174` test verdi, sync OK).
+
+---
+
 ## 2026-12-05 — Rilascio `engineering-sobriety` v1.1.0 (`anti-ricettoni` `L2c`/`L3`), Pipeline `Stop` a 2 Stadi C#/xUnit e Agent Pruning
 - **Tipo**: Motore Algebrico First-Principles `L3`, Subagent Cieco `L2c`, Hook `PreInvocation`/`Stop` & Sync Globale (`plugins/engineering-sobriety/` v1.1.0, `plugins/engineering-workflow/`, `scripts/sync-to-global.mjs`)
 - **Dettagli**: [`.agents/worklog.d/2026-12-05_anti-ricettoni-global-engine.md`](./.agents/worklog.d/2026-12-05_anti-ricettoni-global-engine.md)
@@ -113,22 +121,4 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 - **Sintesi**:
   - Creato [`review-guard-engine.mjs`](file:///c:/github/antigravity-plugins/plugins/engineering-workflow/core/review-guard-engine.mjs) (`8/8` test in [`review-guard.test.mjs`](file:///c:/github/antigravity-plugins/plugins/engineering-workflow/tests/review-guard.test.mjs)) e [`run-all-tests.mjs`](file:///c:/github/antigravity-plugins/scripts/run-all-tests.mjs), unificando `npm test` e [`session-miner.mjs`](file:///c:/github/antigravity-plugins/plugins/proactive-mentorship/scripts/session-miner.mjs) con auto-discovery di tutte le `10` suite `*.test.mjs` più guardia contro manomissione test e faux-test in [`diff-triage.mjs`](file:///c:/github/antigravity-plugins/plugins/engineering-workflow/scripts/diff-triage.mjs) (`/review-diff`).
   - Attivato l'hook `Stop` [`delivery-gate-hook.mjs`](file:///c:/github/antigravity-plugins/plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) (verifica sul transcript che test e sonda UI siano successivi all'ultimo `edit_file`, circuit breaker 1-retry) e il runner headless multi-viewport [`ui-smoke-runner.mjs`](file:///c:/github/antigravity-plugins/plugins/engineering-workflow/scripts/ui-smoke-runner.mjs) (`.agents/smoke-flows.json`).
-
----
-
-## 2026-10-30 — Plugin Supervisore Sempre Attivo `mapek` v1.0.0 (Human-Gated MAPE-K, Subagent `L2c` `agents/*.md`) e Protocollo Semantic Drill-Down (`L0 -> L1 -> L2`)
-- **Tipo**: Nuovo Plugin di Supervisione Processi, Validazione `L2c` & Ergonomia Output (`plugins/mapek/` v1.0.0, `plugins/engineering-sobriety/`, `scripts/validate.mjs`)
-- **Dettagli**: [`.agents/worklog.d/2026-10-30_mapek-supervisor-and-semantic-drill-down.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-10-30_mapek-supervisor-and-semantic-drill-down.md)
-- **Sintesi**:
-  - Creato il supervisore sempre attivo [`mapek`](file:///c:/github/antigravity-plugins/plugins/mapek/README.md) (`Stop` + `PreInvocation` hook a `0` rumore, 5 detector di traiettoria in [`trajectory-analyzer.mjs`](file:///c:/github/antigravity-plugins/plugins/mapek/core/trajectory-analyzer.mjs), router `L3/L2c/L2b/L2a/PRUNE` in [`primitive-router.mjs`](file:///c:/github/antigravity-plugins/plugins/mapek/core/primitive-router.mjs), consenso umano obbligatorio `--confirm-user-approval` e audit post-10-sessioni in [`mastery-ledger.mjs`](file:///c:/github/antigravity-plugins/plugins/mapek/core/mastery-ledger.mjs)), applicando la prima decisione approvata `agents/autonomous-verification-runner.md` (`87/87` test verdi).
-  - Codificato lo standard globale **Semantic Drill-Down (`L0 -> L1 -> L2`)** in [`engineering-sobriety/rules/AGENTS.md`](file:///c:/github/antigravity-plugins/plugins/engineering-sobriety/rules/AGENTS.md) ed esteso [`scripts/validate.mjs`](file:///c:/github/antigravity-plugins/scripts/validate.mjs) alla validazione CommonMark dei `<details>` annidati e dei subagent `plugins/*/agents/*.md`.
-
----
-
-## 2026-10-28 — Progettazione e Implementazione Plugin `pattern-harvester` v1.0.0 (Mining Periodico Pattern Operativi, ROI KLM/GOMS e Scaffolding `/pattern-harvester`)
-- **Tipo**: Nuovo Plugin di Process & Workflow Mining Periodico (`plugins/pattern-harvester/` v1.0.0, `README.md`, `DESIDERATA.md`, `MEMORY.md`)
-- **Dettagli**: [`.agents/worklog.d/2026-10-28_pattern-harvester-plugin.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-10-28_pattern-harvester-plugin.md)
-- **Sintesi**:
-  - Creato il plugin [`pattern-harvester`](file:///c:/github/antigravity-plugins/plugins/pattern-harvester/README.md) con motore headless [`harvester-engine.mjs`](file:///c:/github/antigravity-plugins/plugins/pattern-harvester/core/harvester-engine.mjs) (`8/8` test in [`pattern-harvester.test.mjs`](file:///c:/github/antigravity-plugins/plugins/pattern-harvester/tests/pattern-harvester.test.mjs)): estrazione a 3 canali (n-grammi RLE di tool call `3..5`, scheletri CLI con `unwrapTranscriptString` e clustering Jaccard su 2-shingle), deduplicazione sul catalogo installato e matrice decisionale ROI KLM/GOMS (`>= 120s` per `NEW_SKILL`, `>= 240s` per `NEW_PLUGIN`).
-  - Configurato il controllo periodico silenzioso sull'evento `Stop` ([`periodic-harvester-hook.mjs`](file:///c:/github/antigravity-plugins/plugins/pattern-harvester/scripts/periodic-harvester-hook.mjs), `< 5ms`, avvio detached ogni `5` sessioni umane o `24h`), la skill `/pattern-harvester` e il generatore di scaffold `--scaffold <patternId>` conforme a `scripts/validate.mjs`.
 

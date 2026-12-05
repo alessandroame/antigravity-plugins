@@ -23,15 +23,15 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `ab-bench` (v1.1.0) & `/discovery-loop` | Plugin | `🟢 Completato` | Pure-skill (`0 B` inline), core Pareto headless, 4 oracoli, uscita composita 5-condizioni, template `run_workflow` e pilota reale ([ADR](./WORKLOG.md)). |
 | Snellimento Budget Inline (`48 KB`) & Anti-Mirroring | Catalogo | `🟢 Completato` | Ridotto peso inline del 32,7% (61,8->41,6 KB), tetto L3 48 KB, skill pure ab-bench/code-inspector e blocco self-mirroring ([ADR](./WORKLOG.md)). |
 | Standard Ibrido `EN/IT` & Benchmark `/ab-bench` | Catalogo | `🟢 Completato` | Verdetto `GO` (`-21,6%` B, `+1` dito `S2`), 56 file migrati in `EN` logico + `IT` utente ([piano](./.agents/plans/hybrid-en-it-migration.md)). |
-| `engineering-sobriety` (v1.1.0) | Plugin | `🟢 Completato` | Anti-hype, zero calchi/emoji, motore algebrico `anti-ricettoni` (`L3`), subagent cieco (`L2c`) e pre-hook ([README](./plugins/engineering-sobriety/README.md)). |
+| `engineering-sobriety` (v1.1.0) | Plugin | `🟢 Completato` | Anti-hype, zero calchi, `anti-ricettoni` algebrico/comportamentale (`L3`), `L2c` e pre-hook ([README](./plugins/engineering-sobriety/README.md)). |
 | `laws-of-ux` (v1.1.0) | Plugin | `🟢 Completato` | 30 leggi UX, Budget 60/40, Gerarchia 3s, Ricevuta Visiva a 4 Misure e `ux-outdoor-and-field-ergonomics` ([README](./plugins/laws-of-ux/README.md)). |
 | `execution-guard` | Plugin | `🟢 Completato` | Watchdog anti-freeze, circuit breaker, timeout script e guardia mock API ([README](./plugins/execution-guard/README.md)). |
-| `engineering-workflow` (v1.3.0) | Plugin | `🟢 Completato` | Git chirurgico, C#/xUnit guard, diff turno `< 80 ms` e `delivery-gate-hook.mjs` a 2 stadi ([README](./plugins/engineering-workflow/README.md)). |
+| `engineering-workflow` (v1.3.0) | Plugin | `🟢 Completato` | Git chirurgico, C#/xUnit, diff < 80ms, test asincroni/paralleli, `args.Edits` e gate `Stop` a 2 stadi ([README](./plugins/engineering-workflow/README.md)). |
 | `cognitive-persistence` (v1.6.0) | Plugin | `🟢 Completato` | Architettura 3+1, Kanban remoto, auto-distillazione skill `L1..L3` in `/memory-sync` e kit vocale ([README](./plugins/cognitive-persistence/README.md)). |
 | `proactive-mentorship` (v1.3.0) | Plugin | `🟢 Completato` | Revisione preventiva prompt (`NOTE-003`), zero telemetria fittizia Cloud e discovery (`session-miner.mjs`). |
 | `skill-governance` | Plugin | `🟢 Completato` | Two-phase token model, audit dimensionale (A-F) e `skill-collision-check` ([README](./plugins/skill-governance/README.md)). |
 | `telemetry-analytics` (v2.1.0) | Plugin | `🟢 Completato` | Backfill Desktop/Cloud (`39` sessioni), token per prompt (footer 3 valori con Contesto + dashboard) ed ETA ([README](./plugins/telemetry-analytics/README.md)). |
-| `code-inspector` | Plugin | `🟢 Completato` | Modello IPO Esteso, `/how-its-made`, widget `<agent-embed>` dual-tab e cassetti `<details>` ([README](./plugins/code-inspector/README.md)). |
+| `code-inspector` | Plugin | `🟢 Completato` | Modello IPO Esteso, `/how-its-made`, widget `<agent-embed>` dual-tab e sezioni `<details>` ([README](./plugins/code-inspector/README.md)). |
 | `skizzo` (v1.7.0) | Plugin | `🟢 Completato` | Orchestrazione `2..4` domini via LLM, `Auto-Skizzo Silente` e regex universali anti-hardcoding ([README](./plugins/skizzo/README.md)). |
 | `ab-bench` (v1.0.0) | Plugin | `🟢 Completato` | Sfida cieca A/B su 5 Dita (`/ab-bench`, `--skill`, `--stats`), sanitizer anti-bias, Rasoio di Occam e storico 5 MB ([README](./plugins/ab-bench/README.md)). |
 | `human-governor` (v1.0.0) | Plugin | `🟢 Completato` | Guardia WIP (max 2), anti-thrashing, coprifuoco 22:30-07:00, hook `PreInvocation` e `/focus-audit` ([README](./plugins/human-governor/README.md)). |
