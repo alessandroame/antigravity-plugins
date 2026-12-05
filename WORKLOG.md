@@ -14,6 +14,14 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-05 — Separazione `Author != Auditor` (`L2a`/`L2b`/`L2c`/`L3`) & Gate `Stage 2B/2C`
+- **Tipo**: Audit Indipendente `L3`, Hardening `Stop` Hook & Governance Audit (`plugins/engineering-workflow/`, `plugins/laws-of-ux/`, `plugins/engineering-sobriety/`, `plugins/skill-governance/`, `plugins/cognitive-persistence/`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-05_independent-blind-audit-enforcement.md`](./.agents/worklog.d/2026-12-05_independent-blind-audit-enforcement.md)
+- **Sintesi**:
+  - Reso obbligatorio il revisore `research` cieco (`BLIND_AUDIT_VERDICT: ... | SCOPE: ...`) su tutte le skill/regole di audit e introdotti in [`review-guard-engine.mjs`](./plugins/engineering-workflow/core/review-guard-engine.mjs) e [`delivery-gate-hook.mjs`](./plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) gli stadi `STAGE_2B`/`STAGE_2C` con correlazione UUID a 3 step, `lastNonTestCommandStep` e fallback `send_message` su trascrittoma figlio (`183/183` test verdi, sync OK).
+
+---
+
 ## 2026-12-05 — Rilevatore Comportamentale `anti-ricettoni`, Test Asincroni `task-<id>` & Audit Cieco (`9b31d01`)
 - **Tipo**: Rilevamento Loop Comportamentali `L3`, Hardening Hook `Stop` & Regola Anti-Calchi (`plugins/engineering-sobriety/`, `plugins/engineering-workflow/`)
 - **Dettagli**: [`.agents/worklog.d/2026-12-05_anti-ricettoni-behavioral-retry-detector.md`](./.agents/worklog.d/2026-12-05_anti-ricettoni-behavioral-retry-detector.md)

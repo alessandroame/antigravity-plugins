@@ -20,6 +20,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 
 | Modulo / Funzionalità | Ambito | Stato | Note di Rilascio (<= 160 char) |
 | :--- | :---: | :---: | :--- |
+| Separazione `Author != Auditor` (`L2a`/`L2b`/`L2c`/`L3`) | Catalogo | `🟢 Completato` | Delega obbligatoria a revisore cieco nelle skill di audit e gate meccanico Stage 2B/2C con correlazione UUID 3-step ([ADR](./WORKLOG.md)). |
 | `ab-bench` (v1.1.0) & `/discovery-loop` | Plugin | `🟢 Completato` | Pure-skill (`0 B` inline), core Pareto headless, 4 oracoli, uscita composita 5-condizioni, template `run_workflow` e pilota reale ([ADR](./WORKLOG.md)). |
 | Snellimento Budget Inline (`48 KB`) & Anti-Mirroring | Catalogo | `🟢 Completato` | Ridotto peso inline del 32,7% (61,8->41,6 KB), tetto L3 48 KB, skill pure ab-bench/code-inspector e blocco self-mirroring ([ADR](./WORKLOG.md)). |
 | Standard Ibrido `EN/IT` & Benchmark `/ab-bench` | Catalogo | `🟢 Completato` | Verdetto `GO` (`-21,6%` B, `+1` dito `S2`), 56 file migrati in `EN` logico + `IT` utente ([piano](./.agents/plans/hybrid-en-it-migration.md)). |
