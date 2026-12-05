@@ -11,6 +11,14 @@ Evaluates a skill (or group of skills/rules/agents) for trigger quality, token e
 
 ---
 
+## 0. Independent No Self-Grading Gate (Author != Auditor)
+
+- IF the audited `SKILL.md`, `AGENTS.md`, or `agents/*.md` was created or modified in the current session, self-grading (`Grade A..F`) is **FORBIDDEN**.
+- MUST call `invoke_subagent` (`TypeName: "research"`, `Role: "Blind Skill Auditor"`, `Model: "inherit"`, never `send_message` on prior agents) passing ONLY the target file path and `validate.mjs` output (without author rationale), requiring Line 1 `BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: SKILL`.
+- IF `0` audited customization files were edited in this session, run Sections 1–4 directly.
+
+---
+
 ## 1. Target Skill Resolution
 
 Locate the target `SKILL.md` (or `rules/AGENTS.md` / `agents/*.md`) path:

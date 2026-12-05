@@ -50,7 +50,7 @@ node ~/.gemini/config/plugins/cognitive-persistence/scripts/set-chat-title.mjs -
 ```
 
 ### Step 3: Deep Code Inspection (`READ-ONLY — ZERO EDITS`)
-> **Step 3 Guard**: Use ONLY read/search tools (`view_file`/`read_file`, `grep_search`, `find_by_name`). NEVER edit code, tests, `NOTES.md`, or `DESIDERATA.md`.
+> **Step 3 Guard**: Use ONLY read/search tools (`view_file`/`read_file`, `grep_search`, `find_by_name`). NEVER edit code, tests, `NOTES.md`, or `DESIDERATA.md`. If a note inspects files already modified in the current session, delegate the code check to a fresh read-only `research` subagent (`Role: "Blind Diff Critic"`, `Model: "inherit"`) to avoid confirmation bias.
 
 For each selected note, evaluate and output in Italian:
 1. **Post-Work Delta Reconciliation**: Check `WORKLOG.md` and `DESIDERATA.md` against `Lavorazione Attiva al Momento della Nota`.

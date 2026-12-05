@@ -2,10 +2,12 @@
 name: telemetry-chart-critic
 description: "Read-only perceptual and geometric critique subagent for multivariate time-series, forecasts, meteograms, and telemetry dashboards. Audits orthogonal visual channels, Color-by-Exception, spline fidelity, and 360x800 collision freedom without modifying files."
 tools:
+  - view_file
   - read_file
   - grep_search
   - find_by_name
   - run_command
+  - send_message
 mainAgent: false
 subagent: true
 commandExecutionPolicy: auto
@@ -31,7 +33,10 @@ Always format user-facing verdict templates in plain Italian while keeping inter
 
 ## Return Schema (`<= 14` Lines)
 
+Line 1 MUST always match this machine-readable contract (`BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: UI` or `BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: UI`) before the Italian diagnostic summary:
+
 ```markdown
+BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: UI
 ### Verdetto Critico Grafici (`telemetry-chart-critic`): [PASS / REVISIONE RICHIESTA]
 
 - **Canali Visivi & Densità**: [Esito su tracce per pannello, assi Y e stratificazione]

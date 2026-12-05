@@ -20,6 +20,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   analyzeGitDiffForReview,
   buildDeliveryGateReasonIt,
+  computeReviewDiffHash8,
+  evaluateIndependentAuditNeed,
+  verifyIndependentAuditInTranscript,
   verifyTranscriptDeliveryGate
 } from '../core/review-guard-engine.mjs';
 import { collectScopedTurnGitDiff, collectWorkspaceGitDiff, findGitRepoRoot } from './diff-triage.mjs';
@@ -283,8 +286,9 @@ async function runStopHook() {
       })
     : '';
 
+  let diffReport = null;
   if (scopedDiff) {
-    const diffReport = analyzeGitDiffForReview(scopedDiff, { allowTestEdits: verdict.allowTestEdits });
+    diffReport = analyzeGitDiffForReview(scopedDiff, { allowTestEdits: verdict.allowTestEdits });
     const hasDiffProdChanges = diffReport.files.some((f) => f.domain === 'code' || f.domain === 'ui');
     const mergedTamper = new Set(verdict.tamperedTestDetails || []);
     for (const faux of diffReport.fauxTestAlerts) {
@@ -331,19 +335,22 @@ async function runStopHook() {
   let activeReasonIt = '';
   let diffHash8 = '00000000';
   let behavioralHash8 = '00000000';
+  const maxEditStep = Math.max(verdict.lastCodeEditStep, verdict.lastUiEditStep);
+  const reviewDiffHash8 = computeReviewDiffHash8(scopedDiff);
+  const userPromptText = extractLastUserPromptText(steps);
+  let antiRicettoniCoveredAllFiles = false;
 
   // Stage 1: Tests, UI Probe, and Test Assertion Integrity take precedence
   if (!verdict.ok) {
     activeStage = 'STAGE_1_VERIFY';
     activeReasonIt = verdict.reasonIt;
   } else if (
-    (verdict.lastCodeEditStep >= 0 || verdict.usedShellOrSubagentInTurn) &&
+    (maxEditStep >= 0 || verdict.usedShellOrSubagentInTurn) &&
     !isSessionPredatingAgentInstall(steps)
   ) {
     // Stage 2: 0-token Algebraic Diff Scan + Behavioral Retry-Loop Convergence -> Selective Blind Subagent
     const engine = await loadAntiRicettoniEngineIfEnabled();
     if (engine) {
-      const userPromptText = extractLastUserPromptText(steps);
       const arReport = scopedDiff
         ? engine.analyzeGitDiffForAntiRicettoni(scopedDiff, {
             repoRoot,
@@ -394,7 +401,42 @@ async function runStopHook() {
         } else if (auditCheck.verdict === 'BLOCK') {
           activeStage = 'STAGE_3_UNRESOLVED_BLOCK';
           activeReasonIt = `[ANTI-RICETTONI BLOCK] Il subagent \`anti-ricettoni\` ha emesso verdetto \`BLOCK\` sul codice corrente. Rimuovi l'euristica seguendo il Principio di Sottrazione (rieseguendo i test) oppure, se un test preesistente usa una soglia empirica incompatibile, fermati mostrando la tabella \`Stop-on-Test-Conflict\` e chiedi consenso all'utente con \`ask_question\`.`;
+        } else if (auditCheck.verdict === 'PASS' && diffReport && Array.isArray(arReport?.strictFilesTouched)) {
+          const strictSet = new Set(arReport.strictFilesTouched);
+          const prodAndUiFiles = diffReport.files
+            .filter((f) => f.domain === 'code' || f.domain === 'ui')
+            .map((f) => f.file);
+          antiRicettoniCoveredAllFiles =
+            prodAndUiFiles.length > 0 && prodAndUiFiles.every((file) => strictSet.has(file));
         }
+      }
+    }
+  }
+
+  // Stage 2B / 2C: High-Precision Independent Blind Audit (Author != Auditor)
+  const effectiveEditStep = Math.max(
+    maxEditStep,
+    maxEditStep < 0 && verdict.usedShellOrSubagentInTurn ? (verdict.lastNonTestCommandStep ?? -1) : -1
+  );
+  if (!activeStage && diffReport && (maxEditStep >= 0 || verdict.usedShellOrSubagentInTurn) && !antiRicettoniCoveredAllFiles) {
+    const auditNeed = evaluateIndependentAuditNeed(diffReport, { userPromptText });
+    if (auditNeed.requiresIndependentAudit && auditNeed.requiredScope) {
+      const blindCheck = verifyIndependentAuditInTranscript(steps, effectiveEditStep, {
+        requiredScope: auditNeed.requiredScope,
+        brainDir
+      });
+      if (blindCheck.verdict === 'RICHIEDE_FIX') {
+        activeStage = 'STAGE_2C_UNRESOLVED_AUDIT_FIX';
+        activeReasonIt = `[BLIND-AUDIT RICHIEDE_FIX] Il revisore indipendente ha rilevato anomalie (${blindCheck.matchedScope || auditNeed.requiredScope}). Correggi i difetti segnalati, riesegui test/sonde e verifica con un nuovo revisore cieco prima di consegnare.`;
+      } else if (blindCheck.pending) {
+        process.stdout.write('{}\n');
+        process.exit(0);
+      } else if (!blindCheck.invoked || !blindCheck.verdict) {
+        activeStage = 'STAGE_2B_BLIND_DIFF_CRITIC';
+        const scopeLabel = auditNeed.requiredScope;
+        const auditorRole =
+          scopeLabel === 'UI' ? 'Blind UX Auditor (o telemetry-chart-critic per grafici)' : 'Blind Diff Critic';
+        activeReasonIt = `[BLIND-AUDIT ${scopeLabel}] Modifica sostanziosa rilevata (${auditNeed.prodAndUiFiles.length} file, ${auditNeed.prodAndUiChangedLines} righe, ${auditNeed.unsafeSinkCount} UNSAFE_SINK). L'auto-audit è vietato: invoca un subagent \`research\` fresco (\`Role: "${auditorRole}"\`) passando solo requisito e diff/sonda (zero giustificazioni dell'autore) con Riga 1 \`BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: ${scopeLabel}\`.`;
       }
     }
   }
@@ -404,7 +446,7 @@ async function runStopHook() {
     process.exit(0);
   }
 
-  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}:${behavioralHash8}`;
+  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}:${behavioralHash8}:${reviewDiffHash8}`;
   if (
     prevState.remindedStageKeys.includes(stageKey) ||
     prevState.lastRemindedSignature === stageKey

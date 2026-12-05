@@ -56,6 +56,7 @@ Scan all skill directories across Antigravity's precedence tiers (`Workspace > P
    ```bash
    node scripts/validate.mjs --update-builtin-baseline
    ```
+4. **Independent Qualitative Check (Class 2 & Class 3)**: When evaluating Class 2 (*Semantic Duplicates*) or Class 3 (*Normative Contradictions*) on skills authored or edited in the same session, delegate the qualitative overlap check to a fresh `research` subagent (`Role: "Blind Skill Auditor"`, `Model: "inherit"`).
 
 ---
 

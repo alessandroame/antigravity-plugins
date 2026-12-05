@@ -28,7 +28,7 @@ Evaluate the JSON output immediately:
 
 ## Step 2: Read-Only Blind Diff Critic Subagent (`Blind Diff Critic`)
 
-IF the diff touches `>= 2` code/UI files (or exceeds `40` modified lines), call `invoke_subagent` with `TypeName: "research"` and `Role: "Blind Diff Critic"`, passing **only** the user requirement and `diff-triage.mjs` output (without author justifications):
+IF the diff touches `>= 2` code/UI files OR exceeds `40` changed lines, **self-review by the author agent is FORBIDDEN**: MUST call `invoke_subagent` with `TypeName: "research"`, `Role: "Blind Diff Critic"`, and `Model: "inherit"`, passing **only** the user requirement and `diff-triage.mjs` output (without author justifications). Launch a fresh subagent per review round (NEVER reuse the author or prior agents via `send_message`):
 
 ```markdown
 Agisci come **Blind Diff Critic** in sola lettura sul repository `<workspace-root>`.
@@ -38,7 +38,7 @@ Highlights critici estratti da diff-triage.mjs: [INSERIRE JSON SUMMARY + HIGHLIG
 Mandato (Max 3 Turni Tool):
 1. Leggi in modo chirurgico (`<= 120` righe) solo gli intorni `#Lxx-Lyy` indicati in `criticalHighlights` e i relativi test.
 2. Cerca esclusivamente: (a) mutazioni di stato o side-effect non coperti da test, (b) casi limite o null/error silenti (`catch {}`), (c) accoppiamenti DOM nel core headless, (d) test accondiscendenti che replicano la formula del codice anziché verificare un invariante esterno.
-3. Restituisci: verdetto (`APPROVATO` | `RICHIEDE_FIX`), elenco puntato delle sole righe `#Lxx-Lyy` che richiedono attenzione umana (max 5 punti) o `0` anomalie se i contratti reggono.
+3. Apri la riga 1 con `BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` oppure `BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE`, poi elenca solo le righe `#Lxx-Lyy` che richiedono attenzione umana (max 5 punti) o `0` anomalie se i contratti reggono.
 ```
 
 > Immediately after launching the subagent, end the turn with `0` extra tool calls and wait for native Reactive Wakeup.

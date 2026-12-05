@@ -9,11 +9,14 @@ import {
   analyzeGitDiffForReview,
   buildFourMeasureReceipt,
   classifyFileDomain,
+  computeReviewDiffHash8,
   discoverRepositoryTestFiles,
+  evaluateIndependentAuditNeed,
   extractEditOperations,
   isTestFilePath,
   resolveTurnCommandOutcomes,
   validateSmokeFlowConfig,
+  verifyIndependentAuditInTranscript,
   verifyTranscriptDeliveryGate
 } from '../core/review-guard-engine.mjs';
 import { collectScopedTurnGitDiff, collectWorkspaceGitDiff } from '../scripts/diff-triage.mjs';
@@ -794,6 +797,531 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       assert.equal(hookOut.decision, 'continue');
       assert.ok(hookOut.reason.includes('manomissione non autorizzata'));
       assert.ok(hookOut.reason.includes('sonda geometrica'));
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('collects .html and .css in collectScopedTurnGitDiff and triggers UI Blind UX Auditor when >= 80 lines without audit', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-blind-ui-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'ui'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const htmlFile = join(repoDir, 'ui', 'widget.html');
+      const cssFile = join(repoDir, 'ui', 'widget.css');
+      writeFileSync(htmlFile, '<div>init</div>\n', 'utf-8');
+      writeFileSync(cssFile, '.box { display: block; }\n', 'utf-8');
+      git(['add', 'ui/widget.html', 'ui/widget.css']);
+      git(['commit', '-m', 'chore: init ui']);
+
+      const bigHtml = Array.from({ length: 85 }, (_, i) => `<div class="row-${i}">Row ${i}</div>`).join('\n') + '\n';
+      writeFileSync(htmlFile, bigHtml, 'utf-8');
+      writeFileSync(cssFile, '.box { display: grid; gap: 8px; }\n', 'utf-8');
+
+      const scoped = collectScopedTurnGitDiff(repoDir, { candidatePaths: [htmlFile, cssFile] });
+      assert.ok(scoped.includes('ui/widget.html'), 'collectScopedTurnGitDiff should include .html');
+      assert.ok(scoped.includes('ui/widget.css'), 'collectScopedTurnGitDiff should include .css');
+      assert.notEqual(computeReviewDiffHash8(scoped), '00000000');
+
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const trSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T18:00:00Z', content: 'Redesign widget UI' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: htmlFile } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: 'evaluate_script' } }] },
+        { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'pass: true' }
+      ];
+      writeFileSync(transcriptFile, trSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const hookOut = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-blind-ui',
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            workspacePaths: [repoDir],
+            transcriptPath: transcriptFile
+          }),
+          encoding: 'utf-8',
+          env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+        }).stdout.trim()
+      );
+      assert.equal(hookOut.decision, 'continue');
+      assert.ok(hookOut.reason.includes('[BLIND-AUDIT UI]'));
+      assert.ok(hookOut.reason.includes('Blind UX Auditor'));
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('avoids false positives on routine 2-file <80-line diffs with ERROR_HANDLING and honors explicit bypass', () => {
+    const routineDiff = [
+      'diff --git a/src/a.mjs b/src/a.mjs',
+      '--- a/src/a.mjs',
+      '+++ b/src/a.mjs',
+      '@@ -1,2 +1,5 @@',
+      '+try {',
+      '+  doWork();',
+      '+} catch (err) { throw err; }',
+      'diff --git a/src/b.mjs b/src/b.mjs',
+      '--- a/src/b.mjs',
+      '+++ b/src/b.mjs',
+      '@@ -1,2 +1,3 @@',
+      '+export const helper = (x) => x + 1;'
+    ].join('\n');
+    const report = analyzeGitDiffForReview(routineDiff);
+    const need = evaluateIndependentAuditNeed(report, { userPromptText: 'Aggiungi gestione errori su a e b' });
+    assert.equal(need.requiresIndependentAudit, false);
+
+    const substantialDiff = [
+      'diff --git a/src/a.mjs b/src/a.mjs',
+      '--- a/src/a.mjs',
+      '+++ b/src/a.mjs',
+      '@@ -1,1 +1,2 @@',
+      '+export const unsafe = (x) => eval(x);'
+    ].join('\n');
+    const unsafeReport = analyzeGitDiffForReview(substantialDiff);
+    assert.equal(evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'Aggiorna parser' }).requiresIndependentAudit, true);
+    assert.equal(
+      evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'Aggiorna parser senza review-diff' }).requiresIndependentAudit,
+      false
+    );
+    assert.equal(
+      evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'Aggiorna parser senza blind-critic' }).requiresIndependentAudit,
+      false
+    );
+    // Mixed-intent prompts mentioning "controlla" or "senza modificare D" must NOT bypass real substantial diffs
+    assert.equal(
+      evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'Controlla e correggi parser.mjs' }).requiresIndependentAudit,
+      true
+    );
+    assert.equal(
+      evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'Aggiorna parser.mjs senza modificare D' }).requiresIndependentAudit,
+      true
+    );
+    assert.equal(
+      evaluateIndependentAuditNeed(unsafeReport, { userPromptText: 'commit e push' }).bypassReason,
+      'ops_confirm'
+    );
+  });
+
+  it('enforces 3-step UUID correlation, rejects send_message/pre-edit/cross-domain, and blocks RICHIEDE_FIX', () => {
+    const uuidValid = '11111111-1111-4111-8111-111111111111';
+    const uuidPreEdit = '22222222-2222-4222-8222-222222222222';
+    const uuidCross = '33333333-3333-4333-8333-333333333333';
+
+    // 1. Subagent spawned BEFORE maxEditStep (step 2 < maxEditStep 4) + send_message after -> rejected
+    const staleSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor modules' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'BLIND_AUDIT_VERDICT: SCOPE: CODE' } }] },
+      { step_index: 3, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidPreEdit }) },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+      { step_index: 5, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'send_message', args: { Recipient: uuidPreEdit, Message: 'Re-check' } }] },
+      { step_index: 6, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:00:00Z sender=${uuidPreEdit} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` }
+    ];
+    assert.equal(verifyIndependentAuditInTranscript(staleSteps, 4, { requiredScope: 'CODE' }).invoked, false);
+
+    // 2. Cross-domain substitution (anti-ricettoni / Blind Tone Auditor) rejected for UI/CODE
+    const crossSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Update UI' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'ui/app.html' } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'anti-ricettoni', Role: 'Anti-Ricettoni', Prompt: 'Check' } }] },
+      { step_index: 4, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidCross }) },
+      { step_index: 5, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:00:00Z sender=${uuidCross} content=ANTI_RICETTONI_VERDICT: PASS` }
+    ];
+    const crossCheck = verifyIndependentAuditInTranscript(crossSteps, 2, { requiredScope: 'UI' });
+    assert.equal(crossCheck.invoked, false);
+    assert.equal(crossCheck.rejectedReason, 'cross_domain_rejected');
+
+    // 3. Valid post-edit Blind Diff Critic returning RICHIEDE_FIX -> blocks with RICHIEDE_FIX
+    const fixSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor core' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/core.mjs' } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Check diff' } }] },
+      { step_index: 4, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidValid }) },
+      { step_index: 5, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:01:00Z sender=${uuidValid} content=BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE\n- bug in src/core.mjs#L10` }
+    ];
+    assert.equal(verifyIndependentAuditInTranscript(fixSteps, 2, { requiredScope: 'CODE' }).verdict, 'RICHIEDE_FIX');
+
+    // 4. Valid post-edit Blind Diff Critic returning APPROVATO -> APPROVATO
+    const passSteps = [
+      ...fixSteps.slice(0, 4),
+      { step_index: 5, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:01:00Z sender=${uuidValid} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` }
+    ];
+    assert.equal(verifyIndependentAuditInTranscript(passSteps, 2, { requiredScope: 'CODE' }).verdict, 'APPROVATO');
+
+    // 5. Sticky RICHIEDE_FIX even if a second parallel auditor runs or approves without a newer edit
+    const stickyFixSteps = [
+      ...fixSteps,
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Second check' } }] },
+      { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: '55555555-5555-4555-8555-555555555555' }) }
+    ];
+    const stickyCheck = verifyIndependentAuditInTranscript(stickyFixSteps, 2, { requiredScope: 'CODE' });
+    assert.equal(stickyCheck.verdict, 'RICHIEDE_FIX');
+    assert.equal(stickyCheck.pending, false);
+
+    // 6. Post-response cross-domain rejection (e.g. research returning SCOPE: TONE) resets invoked to false
+    const toneUuid = '66666666-6666-4666-8666-666666666666';
+    const postCrossSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor core' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/core.mjs' } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit' } }] },
+      { step_index: 4, type: 'GENERIC', content: JSON.stringify({ conversationId: toneUuid }) },
+      { step_index: 5, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:02:00Z sender=${toneUuid} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: TONE` }
+    ];
+    const postCrossCheck = verifyIndependentAuditInTranscript(postCrossSteps, 2, { requiredScope: 'CODE' });
+    assert.equal(postCrossCheck.invoked, false);
+    assert.equal(postCrossCheck.rejectedReason, 'cross_domain_rejected');
+  });
+
+  it('reads childTranscript PLANNER_RESPONSE fallback when truncated_fields includes content without matching step-0 prompt placeholders', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-child-fallback-'));
+    try {
+      const childUuid = '77777777-7777-4777-8777-777777777777';
+      const childLogDir = join(tempRoot, childUuid, '.system_generated', 'logs');
+      mkdirSync(childLogDir, { recursive: true });
+      const childSteps = [
+        {
+          step_index: 0,
+          type: 'SYSTEM_MESSAGE',
+          content: 'Mandato: restituisci BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: CODE\nBLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE'
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          content: 'BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE\n- Bug reale in src/a.mjs#L12'
+        }
+      ];
+      writeFileSync(join(childLogDir, 'transcript.jsonl'), childSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const parentSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor core' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+        { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Check' } }] },
+        { step_index: 4, type: 'GENERIC', content: JSON.stringify({ conversationId: childUuid }) },
+        {
+          step_index: 5,
+          type: 'SYSTEM_MESSAGE',
+          truncated_fields: ['content'],
+          content: `[Message] timestamp=2026-12-05T18:03:00Z sender=${childUuid} content=<truncated>`
+        }
+      ];
+      const check = verifyIndependentAuditInTranscript(parentSteps, 2, { requiredScope: 'CODE', brainDir: tempRoot });
+      assert.equal(check.invoked, true);
+      assert.equal(check.verdict, 'RICHIEDE_FIX');
+      assert.equal(check.matchedScope, 'CODE');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves prior APPROVATO if a second auditor replies without verdict and keeps hook silent while auditor is pending', () => {
+    const uuidOk = '88888888-8888-4888-8888-888888888888';
+    const uuidNoise = '99999999-9999-4999-8999-999999999999';
+    const twoAuditors = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor core' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Check' } }] },
+      { step_index: 4, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidOk }) },
+      { step_index: 5, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:04:00Z sender=${uuidOk} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` },
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Extra check' } }] },
+      { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidNoise }) },
+      { step_index: 8, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T18:04:10Z sender=${uuidNoise} content=Nota informativa senza riga verdetto` }
+    ];
+    const check = verifyIndependentAuditInTranscript(twoAuditors, 2, { requiredScope: 'CODE' });
+    assert.equal(check.verdict, 'APPROVATO');
+    assert.equal(check.subagentId, uuidOk);
+
+    // End-to-end hook check while Blind Diff Critic is pending (awaiting reactive wakeup)
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-blind-pending-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const appFile = join(repoDir, 'src', 'app.mjs');
+      writeFileSync(appFile, 'export const a = 1;\n', 'utf-8');
+      git(['add', 'src/app.mjs']);
+      git(['commit', '-m', 'chore: init']);
+      writeFileSync(appFile, 'export const a = (x) => eval(x);\n', 'utf-8');
+
+      const pendingUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const pendingSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T19:10:00Z', content: 'Update app' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: appFile } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Check diff' } }] },
+        { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: pendingUuid }) }
+      ];
+      writeFileSync(transcriptFile, pendingSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      assert.equal(verifyIndependentAuditInTranscript(pendingSteps, 2, { requiredScope: 'CODE' }).pending, true);
+      const hookOut = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-blind-pending',
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            workspacePaths: [repoDir],
+            transcriptPath: transcriptFile
+          }),
+          encoding: 'utf-8',
+          env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+        }).stdout.trim()
+      );
+      assert.deepEqual(hookOut, {});
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('skips delivery gate inside new blind auditor subagent sessions and avoids double-blocking when anti-ricettoni covered all files', () => {
+    for (const marker of ['Blind UX Auditor', 'Blind Skill Auditor', 'Blind Tone & Integrity Auditor', 'telemetry-chart-critic']) {
+      const subagentSteps = [
+        { step_index: 0, type: 'SYSTEM_MESSAGE', content: `Agisci come ${marker} in sola lettura` },
+        { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: 'src/a.mjs' } }] }
+      ];
+      assert.equal(verifyTranscriptDeliveryGate(subagentSteps).skippedReason, 'subagent_session');
+    }
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-no-double-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      const agentsDir = join(tempRoot, 'agents');
+      mkdirSync(join(repoDir, 'physics'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+      mkdirSync(agentsDir, { recursive: true });
+      writeFileSync(join(agentsDir, 'anti-ricettoni.md'), '# stub\n', 'utf-8');
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const physFile = join(repoDir, 'physics', 'aero.mjs');
+      writeFileSync(physFile, 'export const lift = (v) => v * v;\n', 'utf-8');
+      git(['add', 'physics/aero.mjs']);
+      git(['commit', '-m', 'chore: init physics']);
+
+      const updated = Array.from({ length: 85 }, (_, i) => `export const c${i} = (x) => x + 0.37 * ${i + 1};`).join('\n') + '\n';
+      writeFileSync(physFile, updated, 'utf-8');
+
+      const uuidAr = '44444444-4444-4444-8444-444444444444';
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const trSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T19:00:00Z', content: 'Aggiorna modello aerodinamico' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: physFile } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'anti-ricettoni', Role: 'Auditor', Prompt: 'POST-EDIT' } }] },
+        { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidAr }) },
+        { step_index: 8, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T19:01:00Z sender=${uuidAr} content=ANTI_RICETTONI_VERDICT: PASS | MODE: POST-EDIT` }
+      ];
+      writeFileSync(transcriptFile, trSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const hookRaw = spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-no-double',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          workspacePaths: [repoDir],
+          transcriptPath: transcriptFile
+        }),
+        encoding: 'utf-8',
+        env: {
+          ...process.env,
+          ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+          ANTIGRAVITY_AGENTS_DIR: agentsDir,
+          ANTIGRAVITY_FORCE_ANTI_RICETTONI: '1'
+        }
+      }).stdout.trim();
+      assert.deepEqual(JSON.parse(hookRaw), {});
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts blind verdict from send_message in child transcript and prefers scoped child verdict over unscoped truncated preview', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-child-msg-'));
+    try {
+      const brainDir = join(tempRoot, 'brain');
+      const uuidMsg = '55555555-5555-4555-8555-555555555555';
+      const uuidLegacy = '66666666-6666-4666-8666-666666666666';
+      for (const id of [uuidMsg, uuidLegacy]) {
+        mkdirSync(join(brainDir, id, '.system_generated', 'logs'), { recursive: true });
+      }
+
+      // Case A: child sends verdict via send_message tool call with empty PLANNER_RESPONSE.content
+      const childStepsMsg = [
+        { step_index: 0, type: 'SYSTEM_MESSAGE', content: 'System' },
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Audit diff' },
+        {
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          content: '',
+          tool_calls: [
+            {
+              name: 'send_message',
+              args: { Recipient: 'parent-1', Message: 'BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE\nDetails here' }
+            }
+          ]
+        }
+      ];
+      writeFileSync(
+        join(brainDir, uuidMsg, '.system_generated', 'logs', 'transcript.jsonl'),
+        childStepsMsg.map((s) => JSON.stringify(s)).join('\n') + '\n',
+        'utf-8'
+      );
+
+      const parentMsgSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Update core' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit' } }] },
+        { step_index: 5, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidMsg }) },
+        {
+          step_index: 6,
+          type: 'SYSTEM_MESSAGE',
+          truncated_fields: ['content'],
+          content: `[Message] timestamp=2026-12-05T19:10:00Z sender=${uuidMsg} content=Truncated header without verdict...`
+        }
+      ];
+      const resMsg = verifyIndependentAuditInTranscript(parentMsgSteps, 2, { requiredScope: 'CODE', brainDir });
+      assert.equal(resMsg.verdict, 'RICHIEDE_FIX');
+      assert.equal(resMsg.matchedScope, 'CODE');
+
+      // Case B: truncated parent preview has unscoped APPROVATO, while child transcript has scoped RICHIEDE_FIX | SCOPE: TONE (wait -> SCOPE: UI vs CODE)
+      // Actually use APPROVATO | SCOPE: CODE vs TONE to verify child record wins over unscoped legacyMatch
+      const childStepsScoped = [
+        { step_index: 0, type: 'SYSTEM_MESSAGE', content: 'System' },
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Audit diff' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', content: 'BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE\nFound bug.' }
+      ];
+      writeFileSync(
+        join(brainDir, uuidLegacy, '.system_generated', 'logs', 'transcript.jsonl'),
+        childStepsScoped.map((s) => JSON.stringify(s)).join('\n') + '\n',
+        'utf-8'
+      );
+      const parentTruncatedSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Update core' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit' } }] },
+        { step_index: 5, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidLegacy }) },
+        {
+          step_index: 6,
+          type: 'SYSTEM_MESSAGE',
+          truncated_fields: ['content'],
+          content: `[Message] timestamp=2026-12-05T19:11:00Z sender=${uuidLegacy} content=BLIND_AUDIT_VERDICT: APPROVATO`
+        }
+      ];
+      const resScoped = verifyIndependentAuditInTranscript(parentTruncatedSteps, 2, { requiredScope: 'CODE', brainDir });
+      assert.equal(resScoped.verdict, 'RICHIEDE_FIX');
+      assert.equal(resScoped.matchedScope, 'CODE');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not steal resultSteps[0] UUID from an ineligible subagent when eligible sibling resultStep is missing', () => {
+    const uuidExplorer = '77777777-7777-4777-8777-777777777777';
+    const steps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Refactor' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/a.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      {
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Code Explorer', Prompt: 'Read logs' } },
+          { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit diff' } }
+        ]
+      },
+      { step_index: 5, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidExplorer }) }
+    ];
+    const res = verifyIndependentAuditInTranscript(steps, 2, { requiredScope: 'CODE' });
+    assert.equal(res.invoked, false);
+    assert.equal(res.subagentId, null);
+  });
+
+  it('tracks lastNonTestCommandStep for shell-only edits and blocks auditors invoked before the shell command', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-shell-edit-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const targetFile = join(repoDir, 'src', 'engine.mjs');
+      writeFileSync(targetFile, 'export const run = () => 1;\n', 'utf-8');
+      git(['add', 'src/engine.mjs']);
+      git(['commit', '-m', 'chore: init']);
+
+      const bigBody = Array.from({ length: 85 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
+      writeFileSync(targetFile, bigBody, 'utf-8');
+
+      const uuidEarlyAuditor = '88888888-8888-4888-8888-888888888888';
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const trSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T19:20:00Z', content: 'Refactor engine via script' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit early' } }] },
+        { step_index: 3, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidEarlyAuditor }) },
+        { step_index: 4, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-05T19:21:00Z sender=${uuidEarlyAuditor} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` },
+        { step_index: 5, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node scripts/gen-engine.mjs' } }] },
+        { step_index: 6, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 7, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 8, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      writeFileSync(transcriptFile, trSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const gateVerdict = verifyTranscriptDeliveryGate(trSteps);
+      assert.equal(gateVerdict.lastNonTestCommandStep, 5);
+
+      const hookRaw = spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-shell-only-edit',
+          terminationReason: 'NO_TOOL_CALL',
+          fullyIdle: true,
+          workspacePaths: [repoDir],
+          transcriptPath: transcriptFile
+        }),
+        encoding: 'utf-8',
+        env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+      }).stdout.trim();
+      const hookOut = JSON.parse(hookRaw);
+      assert.equal(hookOut.decision, 'continue');
+      assert.match(hookOut.reason, /\[BLIND-AUDIT CODE\]/);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

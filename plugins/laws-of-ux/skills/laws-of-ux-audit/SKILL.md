@@ -15,6 +15,13 @@ Executes a 360-degree heuristic audit on a screen, component, or user flow again
 
 ---
 
+## Step 0: Independent Auditor Gate (Author != Auditor)
+
+- **Same-Session UI Edits (`Author == Current Agent`)**: Self-auditing UI/screen files created or modified in the current session is **FORBIDDEN**. MUST call `invoke_subagent` with `TypeName: "research"`, `Role: "Blind UX Auditor"`, and `Model: "inherit"`, passing ONLY the user requirement, target UI file paths, and `ui-geometry-probe.js` output (never author rationales). NEVER reuse prior agents via `send_message`. Require Line 1: `BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: UI`, followed by the `P0–P3` Italian report.
+- **Standalone Read-Only Audit (`0` Edits in Current Session)**: When auditing pre-existing code untouched in this session, the current agent is already independent and may run Phases 1–6 directly.
+
+---
+
 ## Integrated 6-Phase Audit
 
 ### Phase 1: Mental Model & Consistency (Jakob's Law, NN/G #2 & #4)

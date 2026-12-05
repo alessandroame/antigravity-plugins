@@ -7,7 +7,8 @@
  *  4. Declarative UI smoke-flow config validation and 4-measure receipt aggregation
  */
 
-import { existsSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const TEST_DIR_OR_EXT_RX =
@@ -93,7 +94,13 @@ const UI_VERIFY_MCP_TOOLS = new Set([
 ]);
 
 const SUBAGENT_PROMPT_RX =
-  /Skill Attive \((?:Alpha|Beta|Gamma|Delta|Epsilon|Track\s+[A-Za-z]+)|Agisci esclusivamente come \*\*Subagent|Sei \*\*Subagent|Sei il subagent \*\*|Sfidante [AB]|Giudice Cieco|Blind Diff Critic|Subagent Anti-Ricettoni|ANTI_RICETTONI_MODE:\s*(?:PRE-EDIT|POST-EDIT)|\[Message\]\s+timestamp=[^\]]+sender=[0-9a-f-]{36}/i;
+  /Skill Attive \((?:Alpha|Beta|Gamma|Delta|Epsilon|Track\s+[A-Za-z]+)|Agisci esclusivamente come \*\*Subagent|Sei \*\*Subagent|Sei il subagent \*\*|Sfidante [AB]|Giudice Cieco|Blind Diff Critic|Blind UX Auditor|Blind Skill Auditor|Blind Tone & Integrity Auditor|Blind Market Skeptic|telemetry-chart-critic|Perceptual & Mathematical Chart Critic|BLIND_AUDIT_VERDICT:|Subagent Anti-Ricettoni|ANTI_RICETTONI_MODE:\s*(?:PRE-EDIT|POST-EDIT)|\[Message\]\s+timestamp=[^\]]+sender=[0-9a-f-]{36}/i;
+
+const BLIND_AUDIT_BYPASS_RX =
+  /\b(?:senza\s+(?:blind[- ]?critic|review[- ]?diff|audit\s+separato)|bypass\s+(?:blind[- ]?critic|review[- ]?diff))\b|(?:^|\s)\/no-blind-critic\b/i;
+
+const BLIND_AUDIT_OPS_CONFIRM_RX =
+  /^\s*(?:si|sì|ok|vai|procedi|fallo|confermo|commit(?:\s+e\s+push)?|chiudi\s+lavorazione|\/(?:memory-sync|take-note|review-notes|next-step|handoff|plugin-analytics|telemetry-export|model-router|mapek|pattern-harvester))\s*[.!]?\s*$/i;
 
 const USER_TEST_REALIGN_APPROVAL_RX =
   /\b(?:riallinea(?:re)?\s+(?:l'oracolo|i\s+test|la\s+soglia)|aggiorna(?:re)?\s+(?:i\s+test|la\s+soglia(?:\s+del\s+test)?)|modifica(?:re)?\s+i\s+test|cambia(?:re)?\s+la\s+soglia|--allow-test-edits)\b/i;
@@ -789,6 +796,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     testIntegrityViolation: false,
     lastCodeEditStep: -1,
     lastUiEditStep: -1,
+    lastNonTestCommandStep: -1,
     lastPassingTestStep: -1,
     lastPassingUiVerifyStep: -1,
     editedCodeFiles: [],
@@ -952,9 +960,18 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
   const resolvedCommandRuns = resolveTurnCommandOutcomes(turnSteps);
   let lastPassingTestStep = -1;
   let lastPassingUiVerifyStep = -1;
+  let lastNonTestCommandStep = -1;
   let hasPendingTestTask = false;
 
   for (const run of resolvedCommandRuns) {
+    if (
+      run.toolName === 'run_command' &&
+      !run.isTestCommand &&
+      !run.isUiVerifyCommand &&
+      run.launchStepIdx > lastNonTestCommandStep
+    ) {
+      lastNonTestCommandStep = run.launchStepIdx;
+    }
     if (run.outcome === 'pass') {
       if (run.isTestCommand && run.launchStepIdx > lastPassingTestStep) {
         lastPassingTestStep = run.launchStepIdx;
@@ -989,6 +1006,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
       usedShellOrSubagentInTurn,
       hasProductionChanges: prodCodeFilesSet.size > 0 || uiFilesSet.size > 0,
       allowTestEdits,
+      lastNonTestCommandStep,
       editedCodeFullPaths: [...codeFullPathsSet],
       resolvedCommandRuns,
       skippedReason
@@ -1048,6 +1066,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     testIntegrityViolation,
     lastCodeEditStep,
     lastUiEditStep,
+    lastNonTestCommandStep,
     lastPassingTestStep,
     lastPassingUiVerifyStep,
     editedCodeFiles,
@@ -1234,4 +1253,390 @@ export function buildFourMeasureReceipt(runs) {
     },
     runs: safeRuns
   };
+}
+
+/**
+ * Computes an 8-character SHA-256 hash for a scoped review diff independently of `anti-ricettoni`.
+ * @param {string} diffText
+ * @returns {string}
+ */
+export function computeReviewDiffHash8(diffText) {
+  if (typeof diffText !== 'string' || !diffText.trim()) return '00000000';
+  return createHash('sha256').update(diffText, 'utf-8').digest('hex').slice(0, 8);
+}
+
+/**
+ * High-precision Stage 2B policy check: triggers an independent blind audit only on substantial
+ * production/UI patches (>= 3 prod/UI files OR >= 80 changed lines OR >= 1 UNSAFE_SINK highlight),
+ * avoiding false positives on routine 1-2 file edits or benign ERROR_HANDLING additions.
+ * @param {ReturnType<typeof analyzeGitDiffForReview>} diffReport
+ * @param {{ userPromptText?: string }} [options]
+ * @returns {{
+ *   requiresIndependentAudit: boolean,
+ *   requiredScope: 'CODE' | 'UI' | null,
+ *   prodAndUiFiles: string[],
+ *   prodAndUiChangedLines: number,
+ *   unsafeSinkCount: number,
+ *   bypassReason: string | null
+ * }}
+ */
+export function evaluateIndependentAuditNeed(diffReport, options = {}) {
+  const cleanPrompt =
+    typeof options.userPromptText === 'string'
+      ? options.userPromptText
+          .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+          .replace(/<\/?USER_REQUEST>/gi, '')
+          .trim()
+      : '';
+
+  if (cleanPrompt && BLIND_AUDIT_BYPASS_RX.test(cleanPrompt)) {
+    return {
+      requiresIndependentAudit: false,
+      requiredScope: null,
+      prodAndUiFiles: [],
+      prodAndUiChangedLines: 0,
+      unsafeSinkCount: 0,
+      bypassReason: 'human_bypass'
+    };
+  }
+  if (cleanPrompt && BLIND_AUDIT_OPS_CONFIRM_RX.test(cleanPrompt)) {
+    return {
+      requiresIndependentAudit: false,
+      requiredScope: null,
+      prodAndUiFiles: [],
+      prodAndUiChangedLines: 0,
+      unsafeSinkCount: 0,
+      bypassReason: 'ops_confirm'
+    };
+  }
+
+  const files = Array.isArray(diffReport?.files) ? diffReport.files : [];
+  const prodAndUi = files.filter((f) => f && (f.domain === 'code' || f.domain === 'ui'));
+  const prodAndUiFiles = prodAndUi.map((f) => f.file);
+  const prodAndUiChangedLines = prodAndUi.reduce(
+    (sum, f) => sum + (Number(f.addedCount) || 0) + (Number(f.removedCount) || 0),
+    0
+  );
+  const highlights = Array.isArray(diffReport?.criticalHighlights) ? diffReport.criticalHighlights : [];
+  const unsafeSinkCount = highlights.filter((h) => h && h.tag === 'UNSAFE_SINK').length;
+
+  const requiresIndependentAudit =
+    prodAndUiFiles.length >= 3 || prodAndUiChangedLines >= 80 || unsafeSinkCount >= 1;
+  const requiredScope =
+    !requiresIndependentAudit || prodAndUi.length === 0
+      ? null
+      : prodAndUi.every((f) => f.domain === 'ui')
+        ? 'UI'
+        : 'CODE';
+
+  return {
+    requiresIndependentAudit,
+    requiredScope,
+    prodAndUiFiles,
+    prodAndUiChangedLines,
+    unsafeSinkCount,
+    bypassReason: null
+  };
+}
+
+function parseBlindAuditVerdict(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return { verdict: null, scope: null };
+  }
+  const machineMatch = text.match(
+    /(?:^|\n|content=)\s*BLIND_AUDIT_VERDICT\s*:\s*(APPROVATO|RICHIEDE_FIX)(?!\s*\|\s*(?:APPROVATO|RICHIEDE_FIX))(?:\s*\|\s*SCOPE\s*:\s*(CODE|UI|SKILL|TONE))?/i
+  );
+  if (machineMatch) {
+    return {
+      verdict: machineMatch[1].toUpperCase(),
+      scope: machineMatch[2] ? machineMatch[2].toUpperCase() : null
+    };
+  }
+  const chartMatch = text.match(/(?:^|\n)\s*(?:#{1,4}\s*)?Verdetto\s+Critico\s+Grafici[^:]*:\s*(PASS|REVISIONE\s+RICHIESTA)/i);
+  if (chartMatch) {
+    return {
+      verdict: chartMatch[1].toUpperCase() === 'PASS' ? 'APPROVATO' : 'RICHIEDE_FIX',
+      scope: 'UI'
+    };
+  }
+  const legacyMatch = text.match(
+    /(?:^|\n)\s*(?:Verdetto\s*:\s*)?\*{0,2}(APPROVATO|RICHIEDE_FIX)\*{0,2}\b/i
+  );
+  if (legacyMatch) {
+    return {
+      verdict: legacyMatch[1].toUpperCase(),
+      scope: null
+    };
+  }
+  return { verdict: null, scope: null };
+}
+
+function extractChildAssistantReplyText(childRaw) {
+  if (typeof childRaw !== 'string' || !childRaw.trim()) return '';
+  const childSteps = [];
+  for (const line of childRaw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        childSteps.push(parsed);
+      }
+    } catch {
+      // Skip malformed partial JSONL line in child transcript
+    }
+  }
+  childSteps.sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
+  const replies = [];
+  for (let i = 0; i < childSteps.length; i++) {
+    const st = childSteps[i];
+    const idx = typeof st.step_index === 'number' ? st.step_index : i;
+    if (idx === 0 || isSystemMessageStep(st)) continue;
+    if (st.type === 'USER_INPUT' || st.source === 'USER_EXPLICIT' || st.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+      continue;
+    }
+    if (st.type === 'PLANNER_RESPONSE' && typeof st.content === 'string' && st.content.trim()) {
+      replies.push(st.content);
+    }
+    if (Array.isArray(st.tool_calls)) {
+      for (const tc of st.tool_calls) {
+        if (tc?.name === 'send_message' && tc.args) {
+          const msg = unwrapTranscriptString(tc.args.Message || tc.args.message || '');
+          if (msg.trim()) {
+            replies.push(msg);
+          }
+        }
+      }
+    }
+  }
+  return replies.join('\n');
+}
+
+function isEligibleAuditorCall(tc, requiredScope) {
+  const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+  const typeName = unwrapTranscriptString(args.TypeName || args.SubagentName || args.AgentName || '')
+    .trim()
+    .toLowerCase();
+  const role = unwrapTranscriptString(args.Role || '').trim();
+  const prompt = unwrapTranscriptString(args.Prompt || '');
+
+  if (typeName === 'anti-ricettoni' || typeName === 'mapek-analyst') {
+    return { eligible: false, inferredScope: null, reason: 'cross_domain_rejected' };
+  }
+  if (/Blind\s+(?:Tone\s+&\s+Integrity|Skill|Market)\s+(?:Auditor|Skeptic)/i.test(role)) {
+    return { eligible: false, inferredScope: null, reason: 'cross_domain_rejected' };
+  }
+  if (/SCOPE\s*:\s*(?:TONE|SKILL)\b/i.test(prompt)) {
+    return { eligible: false, inferredScope: null, reason: 'cross_domain_rejected' };
+  }
+
+  if (requiredScope === 'UI') {
+    if (typeName === 'telemetry-chart-critic') {
+      return { eligible: true, inferredScope: 'UI', reason: null };
+    }
+    if (
+      typeName === 'research' &&
+      (/Blind\s+(?:UX\s+Auditor|Diff\s+Critic)/i.test(role) ||
+        /telemetry-chart-critic|Blind\s+(?:UX\s+Auditor|Diff\s+Critic)|BLIND_AUDIT_VERDICT[\s\S]*SCOPE\s*:\s*(?:UI|CODE)/i.test(prompt))
+    ) {
+      const inferredScope = /Blind\s+Diff\s+Critic|SCOPE\s*:\s*CODE/i.test(`${role}\n${prompt}`) ? 'CODE' : 'UI';
+      return { eligible: true, inferredScope, reason: null };
+    }
+    return { eligible: false, inferredScope: null, reason: typeName ? 'cross_domain_rejected' : null };
+  }
+
+  // requiredScope === 'CODE'
+  if (
+    typeName === 'research' &&
+    (/Blind\s+Diff\s+Critic/i.test(role) ||
+      /Agisci\s+come\s+\*\*Blind\s+Diff\s+Critic|BLIND_AUDIT_VERDICT[\s\S]*SCOPE\s*:\s*CODE/i.test(prompt))
+  ) {
+    return { eligible: true, inferredScope: 'CODE', reason: null };
+  }
+  if (typeName === 'telemetry-chart-critic' || /Blind\s+UX\s+Auditor/i.test(role)) {
+    return { eligible: false, inferredScope: 'UI', reason: 'cross_domain_rejected' };
+  }
+  return { eligible: false, inferredScope: null, reason: null };
+}
+
+/**
+ * Non-spoofable 3-step UUID verification of an independent blind auditor in `transcript.jsonl`.
+ * Rejects `send_message` reuse, subagents launched before `maxEditStep`, and cross-domain auditors.
+ * @param {Array<Record<string, any>>} steps
+ * @param {number} maxEditStep
+ * @param {{ requiredScope?: 'CODE' | 'UI', brainDir?: string }} [options]
+ * @returns {{
+ *   invoked: boolean,
+ *   pending: boolean,
+ *   verdict: 'APPROVATO' | 'RICHIEDE_FIX' | null,
+ *   matchedScope: string | null,
+ *   subagentId: string | null,
+ *   rejectedReason: string | null
+ * }}
+ */
+export function verifyIndependentAuditInTranscript(steps, maxEditStep = -1, options = {}) {
+  const requiredScope = options.requiredScope === 'UI' ? 'UI' : 'CODE';
+  const result = {
+    invoked: false,
+    pending: false,
+    verdict: null,
+    matchedScope: null,
+    subagentId: null,
+    rejectedReason: null
+  };
+  if (!Array.isArray(steps) || steps.length === 0) return result;
+
+  const sorted = [...steps].sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
+  let lastUserStepIdx = -1;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const s = sorted[i];
+    if (s.type === 'USER_INPUT' || s.source === 'USER_EXPLICIT' || s.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+      lastUserStepIdx = typeof s.step_index === 'number' ? s.step_index : i;
+      break;
+    }
+  }
+  const effectiveMinStep = Math.max(maxEditStep, lastUserStepIdx);
+  const spawnedIds = new Map();
+  const seenUuids = new Set();
+
+  for (let i = 0; i < sorted.length; i++) {
+    const st = sorted[i];
+    const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
+    if (stepIdx <= effectiveMinStep) continue;
+    const toolCalls = Array.isArray(st.tool_calls) ? st.tool_calls : [];
+    if (toolCalls.length === 0) continue;
+
+    const resultSteps = [];
+    for (let j = i + 1; j < sorted.length; j++) {
+      const cand = sorted[j];
+      if (isSystemMessageStep(cand)) continue;
+      if (
+        cand.type === 'PLANNER_RESPONSE' ||
+        cand.type === 'USER_INPUT' ||
+        cand.source === 'USER_EXPLICIT' ||
+        Array.isArray(cand.tool_calls)
+      ) {
+        break;
+      }
+      if (isToolResultStep(cand)) {
+        resultSteps.push(cand);
+      }
+    }
+
+    for (let k = 0; k < toolCalls.length; k++) {
+      const tc = toolCalls[k];
+      if (tc?.name !== 'invoke_subagent') continue;
+      const eligibility = isEligibleAuditorCall(tc, requiredScope);
+      if (!eligibility.eligible) {
+        if (eligibility.reason) {
+          result.rejectedReason = eligibility.reason;
+        }
+        const skippedPosContent = typeof resultSteps[k]?.content === 'string' ? resultSteps[k].content : '';
+        const skippedPosMatch = skippedPosContent.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+        if (skippedPosMatch) {
+          seenUuids.add(skippedPosMatch[1].toLowerCase());
+        }
+        continue;
+      }
+
+      let matchedUuid = null;
+      const posContent = typeof resultSteps[k]?.content === 'string' ? resultSteps[k].content : '';
+      const posMatch = posContent.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+      if (posMatch && !seenUuids.has(posMatch[1].toLowerCase())) {
+        matchedUuid = posMatch[1].toLowerCase();
+      } else {
+        for (const rStep of resultSteps) {
+          const cText = typeof rStep?.content === 'string' ? rStep.content : '';
+          const idMatch = cText.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+          if (idMatch && !seenUuids.has(idMatch[1].toLowerCase())) {
+            matchedUuid = idMatch[1].toLowerCase();
+            break;
+          }
+        }
+      }
+      if (matchedUuid) {
+        result.invoked = true;
+        seenUuids.add(matchedUuid);
+        spawnedIds.set(matchedUuid, { stepIdx, inferredScope: eligibility.inferredScope });
+        result.subagentId = matchedUuid;
+      }
+    }
+  }
+
+  if (!result.invoked || spawnedIds.size === 0) {
+    return result;
+  }
+
+  let hasBlockingFix = false;
+  let acceptedResponseCount = 0;
+
+  for (const st of sorted) {
+    const stepIdx = typeof st.step_index === 'number' ? st.step_index : 0;
+    if (stepIdx <= effectiveMinStep) continue;
+    if (!isSystemMessageStep(st)) continue;
+
+    const content = typeof st.content === 'string' ? st.content : '';
+    const senderMatch = content.match(/\[Message\]\s+timestamp=\S+\s+sender=([0-9a-f-]{36})\b/i);
+    if (!senderMatch) continue;
+    const senderUuid = senderMatch[1].toLowerCase();
+    if (!spawnedIds.has(senderUuid)) continue;
+
+    const meta = spawnedIds.get(senderUuid);
+    let record = parseBlindAuditVerdict(content);
+    if (
+      (!record.verdict || !record.scope) &&
+      options.brainDir &&
+      Array.isArray(st.truncated_fields) &&
+      st.truncated_fields.includes('content')
+    ) {
+      const childTranscript = join(options.brainDir, senderUuid, '.system_generated', 'logs', 'transcript.jsonl');
+      if (existsSync(childTranscript)) {
+        try {
+          const childRaw = readFileSync(childTranscript, 'utf-8');
+          const assistantReplyText = extractChildAssistantReplyText(childRaw);
+          const childRecord = parseBlindAuditVerdict(assistantReplyText);
+          if (childRecord.verdict) {
+            record = childRecord;
+          }
+        } catch (err) {
+          result.rejectedReason = `child_transcript_unreadable:${err?.code || 'ERR'}`;
+        }
+      }
+    }
+
+    spawnedIds.delete(senderUuid);
+    const effectiveScope = record.scope || meta.inferredScope || requiredScope;
+    const scopeCompatible =
+      effectiveScope === 'TONE' || effectiveScope === 'SKILL'
+        ? false
+        : requiredScope === 'CODE'
+          ? effectiveScope === 'CODE'
+          : effectiveScope === 'UI' || effectiveScope === 'CODE';
+
+    if (!scopeCompatible) {
+      result.rejectedReason = 'cross_domain_rejected';
+      continue;
+    }
+
+    acceptedResponseCount += 1;
+    if (hasBlockingFix) {
+      // Sticky blocking verdict: once RICHIEDE_FIX is issued after maxEditStep, a later APPROVATO without a newer edit cannot clear it
+      continue;
+    }
+    if (record.verdict === 'RICHIEDE_FIX') {
+      hasBlockingFix = true;
+    }
+    if (record.verdict || !result.verdict) {
+      result.subagentId = senderUuid;
+      result.matchedScope = effectiveScope;
+      result.verdict = record.verdict || null;
+    }
+  }
+
+  result.pending = !hasBlockingFix && spawnedIds.size > 0;
+  if (!result.pending && acceptedResponseCount === 0 && result.rejectedReason === 'cross_domain_rejected') {
+    result.invoked = false;
+    result.subagentId = null;
+  }
+  return result;
 }

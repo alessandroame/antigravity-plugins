@@ -38,6 +38,7 @@ Verify before opening code or markup:
 ```bash
 node ~/.gemini/config/plugins/engineering-workflow/scripts/diff-triage.mjs --repo "<workspace-root>"
 ```
+3. On patches touching `>= 2` code/UI files or `> 40` changed lines, author self-review is FORBIDDEN: invoke a fresh `research` subagent (`Blind Diff Critic` or `Blind UX Auditor`) before delivery.
 
 ### Gate 4: Multi-Viewport Browser Verification (`ui-smoke-runner.mjs` & `ui-geometry-probe.js`)
 For every UI edit (`.html`, `.css`, `ui/`), NEVER close the task with `npm test` alone or visual eyeball judgment:
@@ -49,7 +50,7 @@ node ~/.gemini/config/plugins/engineering-workflow/scripts/ui-smoke-runner.mjs -
 3. **Live User Flow (`Prima -> Click/Input -> Dopo`)**: Verify at least 1 real interaction visible without scrolling and `0` console errors.
 
 ### Gate 5: Transcript Certification (`Stop` Hook) & 4-Measure Receipt (in Italian)
-The `Stop` hook [`scripts/delivery-gate-hook.mjs`](../../scripts/delivery-gate-hook.mjs) checks `transcript.jsonl` to ensure tests/probes ran **after** the last `edit_file`/`write_file`.
+The `Stop` hook [`scripts/delivery-gate-hook.mjs`](../../scripts/delivery-gate-hook.mjs) checks `transcript.jsonl` to ensure tests/probes ran **after** the last `edit_file`/`write_file`, and on high-precision substantial diffs (`>= 3` prod/UI files, `>= 80` lines, or `UNSAFE_SINK`) verifies Stage 2B/2C independent blind audit (`BLIND_AUDIT_VERDICT: APPROVATO`).
 Present max 3–5 bullets at `L0` and attach the **Ricevuta a 4 Misure** inside `<details>` (`0 modifiche` if already compliant):
 1. **Budget Schermo**: `%` libera per il contenuto primario (`>= 60%`).
 2. **Scala Tipografica & Unità**: `Dato primario px` vs `Etichetta px` e unità inseparabili (`nowrap`).

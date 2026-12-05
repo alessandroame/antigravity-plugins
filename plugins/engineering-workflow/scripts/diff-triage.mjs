@@ -163,7 +163,7 @@ export function collectWorkspaceGitDiff(repoPath, options = {}) {
 }
 
 const SCOPED_SOURCE_EXT_RX =
-  /\.(?:cs|m?js|cjs|ts|tsx|jsx|py|kt|kts|java|go|rs|c|cc|cpp|cxx|h|hpp|swift|scala|dart|rb|php|sh|ps1|sql)$/i;
+  /\.(?:cs|m?js|cjs|ts|tsx|jsx|py|kt|kts|java|go|rs|c|cc|cpp|cxx|h|hpp|swift|scala|dart|rb|php|sh|ps1|sql|html?|css|scss|sass|less|vue|svelte)$/i;
 const SCOPED_IGNORED_PATH_RX =
   /(?:^|\/)(?:data\/scenery|node_modules|bin|obj|out|dist|build|coverage|\.git|\.gemini|\.worktrees)\//i;
 
