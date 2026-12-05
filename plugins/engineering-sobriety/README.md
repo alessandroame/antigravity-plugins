@@ -19,7 +19,10 @@ Il plugin `engineering-sobriety` stabilisce un vincolo operazionale permanente: 
 
 | Componente | Tipo | Percorso | Funzione |
 | :--- | :--- | :--- | :--- |
-| **Regola di Condotta** | Regola attiva | [`rules/AGENTS.md`](./rules/AGENTS.md) | Prescrive l'apertura immediata sui fatti tecnici, la tabella di sostituzione terminologica, i pilastri di integrità per test e metriche, e il bando a emoji decorative (zero icon clutter). |
+| **Regola di Condotta** | Regola attiva | [`rules/AGENTS.md`](./rules/AGENTS.md) | Prescrive l'apertura immediata sui fatti tecnici, la tabella di sostituzione terminologica, le 3 Leggi Anti-Illusione, e il bando a emoji decorative (zero icon clutter). |
+| **`anti-ricettoni`** | Subagent Cieco (`L2c`) | [`agents/anti-ricettoni.md`](./agents/anti-ricettoni.md) | Revisore matematico e fisico in sola lettura per validare le equazioni prima della modifica (`PRE-EDIT`) e certificare alla cieca il `codeOnlyDiff` dopo la modifica (`POST-EDIT`). |
+| **Motore Algebrico `L3`** | Core & CLI | [`core/anti-ricettoni-engine.mjs`](./core/anti-ricettoni-engine.mjs) / [`scripts/anti-ricettoni-diff.mjs`](./scripts/anti-ricettoni-diff.mjs) | Analizzatore strutturale a `0` token delle 7 famiglie di euristiche camuffate, tolleranze test multi-linguaggio e parser JSONC sicuro per `.agents/anti-ricettoni.json`. |
+| **`sobriety-pre-hook`** | Hook `PreInvocation` | [`scripts/sobriety-pre-hook.mjs`](./scripts/sobriety-pre-hook.mjs) | Inietta all'avvio dei soli task fisici/algoritmici un promemoria zero-stato per la verifica `PRE-EDIT`, restando muto su task ordinari, UI e domande. |
 | **`tone-audit`** | Skill on-demand | [`skills/tone-audit/SKILL.md`](./skills/tone-audit/SKILL.md) | Procedura operativa per scansionare codebase, markup UI e documentazione rimuovendo superlativi, enfasi di marketing, convenevoli ed emoji decorative non funzionali. |
 
 ---

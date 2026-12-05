@@ -8,12 +8,15 @@ import { fileURLToPath } from 'node:url';
 import {
   analyzeGitDiffForReview,
   buildFourMeasureReceipt,
+  classifyFileDomain,
   discoverRepositoryTestFiles,
+  isTestFilePath,
   validateSmokeFlowConfig,
   verifyTranscriptDeliveryGate
 } from '../core/review-guard-engine.mjs';
-import { collectWorkspaceGitDiff } from '../scripts/diff-triage.mjs';
+import { collectScopedTurnGitDiff, collectWorkspaceGitDiff } from '../scripts/diff-triage.mjs';
 import { buildInjectableProbeExpression } from '../scripts/ui-smoke-runner.mjs';
+import { syncPluginsToGlobal } from '../../../scripts/sync-to-global.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -341,6 +344,221 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       if (existsSync(tempRepo)) {
         rmSync(tempRepo, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('tracks C# (.cs), xUnit Assert.*, dotnet test, PascalCase *Tests.cs without false-matching Latest.kt, and awaits in-flight subagents', () => {
+    assert.equal(isTestFilePath('src/ParagliderSim.Tests/AuditInvariantsTests.cs'), true);
+    assert.equal(isTestFilePath('app/src/WeatherNerdTest.kt'), true);
+    assert.equal(isTestFilePath('app/src/Latest.kt'), false);
+    assert.equal(isTestFilePath('src/Domain/Contest.cs'), false);
+    assert.equal(classifyFileDomain('src/ParagliderSim.Core/Aero/MultiStripFlightEngine.cs'), 'code');
+
+    const csUnverified = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T15:00:00Z', content: 'Fix C# solver' },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'edit_file', args: { Path: 'c:/sim/src/Core/Solver.cs' } }]
+      }
+    ];
+    const v1 = verifyTranscriptDeliveryGate(csUnverified);
+    assert.equal(v1.ok, false);
+    assert.equal(v1.missingCodeVerification, true);
+
+    const csTested = [
+      ...csUnverified,
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test tests/Core.Tests' } }]
+      },
+      { step_index: 4, status: 'DONE', content: 'Command exited with code 0.' }
+    ];
+    assert.equal(verifyTranscriptDeliveryGate(csTested).ok, true);
+
+    // Post-edit in-flight subagent must skip Stop hook with awaiting_subagent_wakeup
+    const awaitingSubagent = [
+      ...csTested,
+      {
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [{ name: 'invoke_subagent', args: { TypeName: '"anti-ricettoni"' } }]
+      },
+      {
+        step_index: 6,
+        type: 'GENERIC',
+        content: 'Created the following subagent:\n{"conversationId": "11111111-2222-4333-8444-555555555555"}'
+      }
+    ];
+    const vWait = verifyTranscriptDeliveryGate(awaitingSubagent);
+    assert.equal(vWait.ok, true);
+    assert.equal(vWait.skippedReason, 'awaiting_subagent_wakeup');
+  });
+
+  it('scopes Stop-hook git diff strictly to turn-touched files and transitions cleanly from Stage 1 (tests) to Stage 2 (anti-ricettoni)', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-two-stage-stop-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src', 'Aero'), { recursive: true });
+      mkdirSync(join(repoDir, 'src', 'Other'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+
+      const aeroFile = join(repoDir, 'src', 'Aero', 'FlightEngine.cs');
+      const staleDirtyFile = join(repoDir, 'src', 'Other', 'OldDirty.cs');
+      writeFileSync(aeroFile, 'public class FlightEngine { public double Compute(double a) => a; }\n', 'utf-8');
+      writeFileSync(staleDirtyFile, 'public class OldDirty { public double X => 1.0; }\n', 'utf-8');
+      git(['add', 'src/Aero/FlightEngine.cs', 'src/Other/OldDirty.cs']);
+      git(['commit', '-m', 'chore: init']);
+
+      // Simulate stale dirty file from an older session + fresh Aero edit in current turn
+      writeFileSync(staleDirtyFile, 'public class OldDirty { public double X => 0.37 * 1.42; }\n', 'utf-8');
+      writeFileSync(aeroFile, 'public class FlightEngine { public double Compute(double a) => a * 0.63; }\n', 'utf-8');
+
+      const scoped = collectScopedTurnGitDiff(repoDir, {
+        candidatePaths: [aeroFile]
+      });
+      assert.ok(scoped.includes('src/Aero/FlightEngine.cs'));
+      assert.equal(scoped.includes('OldDirty.cs'), false);
+
+      // Verify 2-stage Stop hook progression: Stage 1 (missing test) -> Stage 2 (anti-ricettoni escalation)
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const step1And2 = [
+        JSON.stringify({
+          step_index: 1,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: '2026-12-05T16:00:00Z',
+          content: 'Adjust flight engine'
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'edit_file', args: { Path: aeroFile } }]
+        })
+      ];
+      writeFileSync(transcriptFile, step1And2.join('\n') + '\n', 'utf-8');
+
+      const hookEnv = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_CONFIG_PATH: join(tempRoot, 'nonexistent-config.json'),
+        ANTIGRAVITY_FORCE_ANTI_RICETTONI: '1'
+      };
+      const hookInput = JSON.stringify({
+        conversationId: 'conv-2stage',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        workspacePaths: [repoDir],
+        transcriptPath: transcriptFile
+      });
+
+      // Stop #1 -> Stage 1 demands tests
+      const stop1 = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: hookInput,
+          encoding: 'utf-8',
+          env: hookEnv
+        }).stdout.trim()
+      );
+      assert.equal(stop1.decision, 'continue');
+      assert.ok(stop1.reason.includes('[DELIVERY-GATE]'));
+
+      // Agent runs dotnet test (green), no new edits -> Stop #2 must NOT be silenced by Stage 1's key; it triggers Stage 2!
+      const withPassingTest = [
+        ...step1And2,
+        JSON.stringify({
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }]
+        }),
+        JSON.stringify({ step_index: 4, status: 'DONE', content: 'Command exited with code 0.' })
+      ];
+      writeFileSync(transcriptFile, withPassingTest.join('\n') + '\n', 'utf-8');
+
+      const stop2 = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: hookInput,
+          encoding: 'utf-8',
+          env: hookEnv
+        }).stdout.trim()
+      );
+      assert.equal(stop2.decision, 'continue');
+      assert.ok(stop2.reason.includes('[ANTI-RICETTONI POST-EDIT]'));
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes disabled and removed plugin subagents from global agents dir during syncPluginsToGlobal', () => {
+    const tempSync = mkdtempSync(join(tmpdir(), 'ag-agent-prune-'));
+    try {
+      const fakeRepo = join(tempSync, 'repo');
+      const globalPlugins = join(tempSync, 'global-plugins');
+      const globalSkills = join(tempSync, 'global-skills');
+      const globalAgents = join(tempSync, 'global-agents');
+      const globalConfig = join(tempSync, 'config.json');
+      const stateFile = join(tempSync, 'sync-state.json');
+      const bootstrapFile = join(tempSync, 'CLOUD_BOOTSTRAP.md');
+
+      mkdirSync(join(fakeRepo, 'plugins', 'alpha-plugin', 'agents'), { recursive: true });
+      mkdirSync(join(fakeRepo, 'scripts'), { recursive: true });
+      writeFileSync(join(fakeRepo, 'package.json'), JSON.stringify({ name: 'antigravity-plugins' }), 'utf-8');
+      writeFileSync(join(fakeRepo, 'scripts', 'validate.mjs'), '// stub\n', 'utf-8');
+      writeFileSync(
+        join(fakeRepo, 'plugins', 'alpha-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'alpha-plugin', version: '1.0.0' }),
+        'utf-8'
+      );
+      writeFileSync(join(fakeRepo, 'plugins', 'alpha-plugin', 'agents', 'alpha-auditor.md'), '# Agent\n', 'utf-8');
+
+      // User-created custom agent must be preserved
+      mkdirSync(globalAgents, { recursive: true });
+      writeFileSync(join(globalAgents, 'custom-user-agent.md'), '# User Agent\n', 'utf-8');
+
+      syncPluginsToGlobal({
+        repoRoot: fakeRepo,
+        globalPluginsDir: globalPlugins,
+        globalSkillsDir: globalSkills,
+        globalAgentsDir: globalAgents,
+        globalConfigFile: globalConfig,
+        cloudBootstrapFile: bootstrapFile,
+        stateFile,
+        quiet: true
+      });
+      assert.equal(existsSync(join(globalAgents, 'alpha-auditor.md')), true);
+      assert.equal(existsSync(join(globalAgents, 'custom-user-agent.md')), true);
+
+      // Disable alpha-plugin in config.json -> alpha-auditor.md must be pruned while custom-user-agent.md survives
+      writeFileSync(
+        globalConfig,
+        JSON.stringify({ plugins: { 'alpha-plugin': { enabled: false } } }),
+        'utf-8'
+      );
+      const res2 = syncPluginsToGlobal({
+        repoRoot: fakeRepo,
+        globalPluginsDir: globalPlugins,
+        globalSkillsDir: globalSkills,
+        globalAgentsDir: globalAgents,
+        globalConfigFile: globalConfig,
+        cloudBootstrapFile: bootstrapFile,
+        stateFile,
+        quiet: true
+      });
+      assert.equal(res2.prunedDisabledAgentsCount >= 1, true);
+      assert.equal(existsSync(join(globalAgents, 'alpha-auditor.md')), false);
+      assert.equal(existsSync(join(globalAgents, 'custom-user-agent.md')), true);
+    } finally {
+      rmSync(tempSync, { recursive: true, force: true });
     }
   });
 });

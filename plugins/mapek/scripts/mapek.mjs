@@ -255,6 +255,14 @@ export function applyApprovedDecision(decisionId, opts = { explicitUserApproval:
     if (decision.targetArtifact.action === 'DELETE_OR_ARCHIVE') {
       if (existsSync(targetFull)) {
         rmSync(targetFull, { force: true });
+        const parentDir = dirname(targetFull);
+        if (
+          /[/\\]SKILL\.md$/i.test(targetFull) &&
+          existsSync(parentDir) &&
+          readdirSync(parentDir).length === 0
+        ) {
+          rmSync(parentDir, { recursive: true, force: true });
+        }
       }
     } else {
       mkdirSync(dirname(targetFull), { recursive: true });
@@ -266,6 +274,7 @@ export function applyApprovedDecision(decisionId, opts = { explicitUserApproval:
       if (!syncOutcome.ok) {
         // Immediate rollback on validation/test failure
         if (existedBefore && previousContent !== null) {
+          mkdirSync(dirname(targetFull), { recursive: true });
           writeFileSync(targetFull, previousContent, 'utf-8');
         } else if (!existedBefore && existsSync(targetFull)) {
           rmSync(targetFull, { force: true });

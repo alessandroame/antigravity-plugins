@@ -10,7 +10,10 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const TEST_FILE_RX = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[a-z0-9]+$/i;
+const TEST_DIR_OR_EXT_RX =
+  /(?:^|\/)(?:tests?|__tests__)\/|(?:^|\/)test_[^/]+\.py$|(?:_test|\.(?:test|spec))\.[a-z0-9]+$/i;
+const PASCAL_TEST_FILE_RX =
+  /(?:^|\/)(?:[A-Za-z0-9_.-]+\.Tests?|[a-z0-9_]+Test)\/|(?:^|\/|[a-z0-9_])(?:Test|Tests|Spec)\.(?:cs|kt|kts|java|swift|scala)$/;
 const UI_FILE_RX = /\.(?:html|css|scss|sass|less|vue|svelte|jsx|tsx)$/i;
 const UI_DIR_RX = /(?:^|\/)(?:ui|views|components|pages)\//i;
 const COGNITIVE_OR_DOC_RX =
@@ -18,13 +21,23 @@ const COGNITIVE_OR_DOC_RX =
 const TEMPLATE_HTML_RX = /(?:^|\/)references\/[^/]*template[^/]*\.html$/i;
 const SCRATCH_OR_BRAIN_RX = /\/\.gemini\/antigravity\/brain\/|\/scratch\//i;
 const VERIFIABLE_CODE_RX =
-  /\.(?:m?js|cjs|ts|py|dart|go|rs|java|kt|rb|php|sh|ps1|json)$|(?:^|\/)(?:SKILL|AGENTS)\.md$/i;
+  /\.(?:m?js|cjs|ts|py|dart|go|rs|java|kt|kts|cs|c|cc|cpp|cxx|h|hpp|swift|scala|rb|php|sh|ps1|sql|json)$|(?:^|\/)(?:SKILL|AGENTS)\.md$/i;
 
 const ASSERTION_TOKEN_RX =
-  /^\s*(?:await\s+|return\s+)?(?:assert\.[a-zA-Z_]+|expect\s*\(|[a-zA-Z0-9_$.]+\.should\.[a-zA-Z_]+|assert_[a-z_]+|assertEquals|assertTrue|assertFalse)\b/;
-const TEST_BLOCK_TOKEN_RX = /^\s*(?:it|test|describe)\s*\(/;
+  /^\s*(?:await\s+|return\s+)?(?:[Aa]ssert\.[a-zA-Z_]+|expect\s*\(|[a-zA-Z0-9_$.]+\.(?:should\.[a-zA-Z_]+|Should\s*\(\)\.[a-zA-Z_]+)|assert_[a-z_]+|assert(?:Equals|NotEquals|True|False|Null|NotNull|Same|Throws|All|That)\b|pytest\.raises\s*\(|assert\s+(?!from\b|import\b))/;
+const TEST_BLOCK_TOKEN_RX =
+  /^\s*(?:(?:it|test|describe)\s*\(|\[\s*(?:Fact|Theory|Test|TestMethod)\b|@Test\b|def\s+test_[a-zA-Z0-9_]+\s*\(|func\s+Test[A-Z][a-zA-Z0-9_]*\s*\()/;
+const TEST_CASE_DEFINITION_RX =
+  /^\s*(?:(?:it|test)\s*\(|\[\s*(?:Fact|Theory|Test|TestMethod)\b|@Test\b|def\s+test_[a-zA-Z0-9_]+\s*\(|func\s+Test[A-Z][a-zA-Z0-9_]*\s*\()/;
+const THROWS_ASSERTION_HINT_RX =
+  /\b(?:rejects|throws|Throws|ThrowsAsync|pytest\.raises|assertThrows|ExpectedException)\b/;
 const TAUTOLOGY_ASSERT_RX =
-  /^\s*(?:await\s+|return\s+)?(?:assert\.ok\s*\(\s*(?:true|1|'[^']+'|"[^"]+")\s*\)|assert\.(?:strictEqual|equal)\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)|expect\s*\(\s*(true|false|\d+)\s*\)\.toBe\s*\(\s*\1\s*\))/;
+  /^\s*(?:await\s+|return\s+)?(?:[Aa]ssert\.(?:ok|True|IsTrue)\s*\(\s*(?:true|1|'[^']+'|"[^"]+")\s*\)|[Aa]ssert\.(?:False|IsFalse)\s*\(\s*false\s*\)|assert(?:True\s*\(\s*true\s*\)|False\s*\(\s*false\s*\))|assert\s+(?:True|not\s+False|1\s*==\s*1)\b|[Aa]ssert\.(?:strictEqual|equal|Equal|Same)\s*\(\s*([a-zA-Z0-9_$.]+)\s*,\s*\1\s*\)|assertEquals\s*\(\s*([a-zA-Z0-9_$.]+)\s*,\s*\2\s*\)|expect\s*\(\s*([a-zA-Z0-9_$.]+)\s*\)\.to(?:Be|Equal|StrictEqual)\s*\(\s*\3\s*\)|assert\s+([a-zA-Z0-9_$.]+)\s*==\s*(?:pytest\.approx\s*\(\s*\4\b|\4\s*$))/;
+
+export function isTestFilePath(filePath) {
+  const norm = typeof filePath === 'string' ? filePath.replace(/\\+/g, '/') : '';
+  return TEST_DIR_OR_EXT_RX.test(norm) || PASCAL_TEST_FILE_RX.test(norm);
+}
 
 const RISK_PATTERNS = [
   {
@@ -65,7 +78,7 @@ const RISK_PATTERNS = [
 ];
 
 const TEST_COMMAND_RX =
-  /\b(?:npm\s+test|npm\s+run\s+(?:test|validate)|pnpm\s+test|yarn\s+test|node\s+[^\r\n]*?(?:--test|validate\.mjs|run-all-tests\.mjs|session-miner\.mjs\s+[^\r\n]*?--verify-and-sync)|pytest|vitest|jest|playwright\s+test|flutter\s+test|dart\s+test|cargo\s+test|go\s+test)\b/i;
+  /\b(?:npm(?:\.cmd)?\s+test|npm(?:\.cmd)?\s+run\s+(?:test|validate)|pnpm\s+test|yarn\s+test|dotnet\s+test|(?:(?:\.\/)?gradlew(?:\.bat)?|gradle)\s+(?:[:a-zA-Z0-9_-]*test[a-zA-Z0-9_-]*|check)|(?:(?:\.\/)?mvnw(?:\.cmd)?|mvn)\s+(?:test|verify)|node\s+[^\r\n]*?(?:--test|validate\.mjs|run-all-tests\.mjs|session-miner\.mjs\s+[^\r\n]*?--verify-and-sync)|pytest|vitest|jest|playwright\s+test|flutter\s+test|dart\s+test|cargo\s+test|go\s+test|swift\s+test)\b/i;
 
 const UI_VERIFY_COMMAND_RX =
   /\b(?:ui-smoke-runner|ui-geometry-probe|playwright\s+test)\b/i;
@@ -80,7 +93,7 @@ const UI_VERIFY_MCP_TOOLS = new Set([
 ]);
 
 const SUBAGENT_PROMPT_RX =
-  /Skill Attive \((?:Alpha|Beta|Gamma|Delta|Epsilon)|Agisci esclusivamente come \*\*Subagent|Sei \*\*Subagent|Sfidante [AB]|Giudice Cieco|Blind Diff Critic/i;
+  /Skill Attive \((?:Alpha|Beta|Gamma|Delta|Epsilon|Track\s+[A-Za-z]+)|Agisci esclusivamente come \*\*Subagent|Sei \*\*Subagent|Sei il subagent \*\*|Sfidante [AB]|Giudice Cieco|Blind Diff Critic|Subagent Anti-Ricettoni|ANTI_RICETTONI_MODE:\s*(?:PRE-EDIT|POST-EDIT)|\[Message\]\s+timestamp=[^\]]+sender=[0-9a-f-]{36}/i;
 
 const USER_TEST_REALIGN_APPROVAL_RX =
   /\b(?:riallinea(?:re)?\s+(?:l'oracolo|i\s+test|la\s+soglia)|aggiorna(?:re)?\s+(?:i\s+test|la\s+soglia(?:\s+del\s+test)?)|modifica(?:re)?\s+i\s+test|cambia(?:re)?\s+la\s+soglia|--allow-test-edits)\b/i;
@@ -129,9 +142,9 @@ function inspectTestEditOperation(editOp) {
     }
   }
 
-  const addedTestBlocks = replacementLines.filter((l) => /^\s*(?:it|test)\s*\(/.test(l));
+  const addedTestBlocks = replacementLines.filter((l) => TEST_CASE_DEFINITION_RX.test(l));
   const replacementAssertions = replacementLines.filter((l) => ASSERTION_TOKEN_RX.test(l)).length;
-  const hasThrowsOrRejects = replacementLines.some((l) => /\b(?:rejects|throws)\b/.test(l));
+  const hasThrowsOrRejects = replacementLines.some((l) => THROWS_ASSERTION_HINT_RX.test(l));
 
   if (addedTestBlocks.length > 0 && replacementAssertions === 0 && !hasThrowsOrRejects) {
     return {
@@ -253,7 +266,7 @@ export function discoverRepositoryTestFiles(repoRoot) {
  */
 export function classifyFileDomain(filePath) {
   const norm = unwrapNormalizedPath(filePath);
-  if (TEST_FILE_RX.test(norm)) return 'test';
+  if (isTestFilePath(norm)) return 'test';
   if (COGNITIVE_OR_DOC_RX.test(norm)) return 'docs';
   if ((UI_FILE_RX.test(norm) || UI_DIR_RX.test(norm)) && !TEMPLATE_HTML_RX.test(norm)) return 'ui';
   return 'code';
@@ -359,7 +372,7 @@ export function analyzeGitDiffForReview(diffText, options = {}) {
             removedTestBlocks,
             message: netAssertionDrop
               ? `Existing assertions or test blocks were deleted in ${f.file} (-${removedAssertions} assertions, -${removedTestBlocks} blocks).`
-              : `Existing assertions were altered in ${f.file} alongside production changes (-${removedAssertions}/+${addedAssertions}). Verify oracle independence.`
+              : `Existing assertions were altered in ${f.file} alongside production changes (-${removedAssertions}/+${addedAssertions}). Verify independent assertion thresholds.`
           });
         }
       }
@@ -376,9 +389,9 @@ export function analyzeGitDiffForReview(diffText, options = {}) {
       }
 
       // Detect added single-block test definitions with zero assertions in the added lines of the file
-      const addedTestBlocks = f.addedLines.filter((l) => /^\s*(?:it|test)\s*\(/.test(l.content));
+      const addedTestBlocks = f.addedLines.filter((l) => TEST_CASE_DEFINITION_RX.test(l.content));
       if (addedTestBlocks.length > 0 && addedAssertions === 0) {
-        const hasThrowsOrRejects = f.addedLines.some((l) => /\b(?:rejects|throws)\b/.test(l.content));
+        const hasThrowsOrRejects = f.addedLines.some((l) => THROWS_ASSERTION_HINT_RX.test(l.content));
         if (!hasThrowsOrRejects) {
           fauxTestAlerts.push({
             file: f.file,
@@ -482,8 +495,12 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     lastPassingTestStep: -1,
     lastPassingUiVerifyStep: -1,
     editedCodeFiles: [],
+    editedCodeFullPaths: [],
     editedUiFiles: [],
     tamperedTestDetails: [],
+    turnStartMs: 0,
+    usedShellOrSubagentInTurn: false,
+    allowTestEdits: false,
     reasonIt: ''
   };
 
@@ -493,9 +510,23 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
 
   const sorted = [...steps].sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
 
-  // Subagent session detection on early steps
-  const earlyText = JSON.stringify(sorted.slice(0, 3));
-  if (SUBAGENT_PROMPT_RX.test(earlyText)) {
+  // Structural subagent detection: step 0 SYSTEM_MESSAGE with sender=<uuid> and zero USER_INPUT, or prompt marker
+  const hasAnyUserStep = sorted.some(
+    (s) =>
+      s.type === 'USER_INPUT' ||
+      s.source === 'USER_EXPLICIT' ||
+      s.type === 'CORTEX_STEP_TYPE_USER_INPUT'
+  );
+  const firstStepText = typeof sorted[0]?.content === 'string' ? sorted[0].content : '';
+  if (
+    (!hasAnyUserStep && /\[Message\]\s+timestamp=[^\]]+sender=[0-9a-f-]{36}/i.test(firstStepText)) ||
+    (!hasAnyUserStep && SUBAGENT_PROMPT_RX.test(JSON.stringify(sorted.slice(0, 2))))
+  ) {
+    return { ...baseResult, skippedReason: 'subagent_session' };
+  }
+
+  // Subagent session detection on early steps when prompt marker appears in step 0
+  if (sorted[0] && SUBAGENT_PROMPT_RX.test(JSON.stringify(sorted[0]))) {
     return { ...baseResult, skippedReason: 'subagent_session' };
   }
 
@@ -516,12 +547,15 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     return { ...baseResult, skippedReason: 'no_user_prompt' };
   }
 
-  const userPromptText = typeof sorted[lastUserIdx]?.content === 'string' ? sorted[lastUserIdx].content : '';
+  const userStep = sorted[lastUserIdx];
+  const userPromptText = typeof userStep?.content === 'string' ? userStep.content : '';
+  const parsedTurnStart = userStep?.created_at ? Date.parse(userStep.created_at) : 0;
+  const turnStartMs = Number.isFinite(parsedTurnStart) ? parsedTurnStart : 0;
   const allowTestEdits = Boolean(options.allowTestEdits) || USER_TEST_REALIGN_APPROVAL_RX.test(userPromptText);
 
   const turnSteps = sorted.slice(lastUserIdx + 1);
   if (turnSteps.length === 0) {
-    return { ...baseResult, skippedReason: 'no_assistant_steps' };
+    return { ...baseResult, turnStartMs, allowTestEdits, skippedReason: 'no_assistant_steps' };
   }
 
   let lastCodeEditStep = -1;
@@ -529,9 +563,13 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
   let lastPassingTestStep = -1;
   let lastPassingUiVerifyStep = -1;
   let lastSubagentSpawnStep = -1;
+  let lastSubagentReplyStep = -1;
   let lastAskQuestionStep = -1;
+  let usedShellOrSubagentInTurn = false;
+  const pendingSubagentIds = new Set();
 
   const codeFilesSet = new Set();
+  const codeFullPathsSet = new Set();
   const prodCodeFilesSet = new Set();
   const uiFilesSet = new Set();
   const testEditOps = [];
@@ -540,6 +578,15 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     const step = turnSteps[i];
     const stepIdx = typeof step.step_index === 'number' ? step.step_index : i;
     const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+    const stepContent = typeof step.content === 'string' ? step.content : '';
+
+    if (step.type === 'SYSTEM_MESSAGE' || step.source === 'SYSTEM') {
+      const senderMatch = stepContent.match(/\[Message\]\s+timestamp=\S+\s+sender=([0-9a-f-]{36})\b/i);
+      if (senderMatch) {
+        pendingSubagentIds.delete(senderMatch[1].toLowerCase());
+        lastSubagentReplyStep = stepIdx;
+      }
+    }
 
     // Look ahead one step to detect explicit command failure
     const nextStep = turnSteps[i + 1];
@@ -555,6 +602,14 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
 
       if (name === 'invoke_subagent') {
         lastSubagentSpawnStep = stepIdx;
+        usedShellOrSubagentInTurn = true;
+        for (let look = i + 1; look <= Math.min(turnSteps.length - 1, i + 4); look++) {
+          const cText = typeof turnSteps[look]?.content === 'string' ? turnSteps[look].content : '';
+          const idMatch = cText.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+          if (idMatch) {
+            pendingSubagentIds.add(idMatch[1].toLowerCase());
+          }
+        }
       }
       if (name === 'ask_question') {
         lastAskQuestionStep = stepIdx;
@@ -575,6 +630,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
         if (domain === 'ui') {
           lastUiEditStep = stepIdx;
           uiFilesSet.add(shortPath);
+          codeFullPathsSet.add(rawPath);
           // UI files that contain logic (.jsx/.tsx/.vue/.svelte) also count as code if project has tests
           if (/\.(?:jsx|tsx|vue|svelte)$/i.test(rawPath)) {
             lastCodeEditStep = stepIdx;
@@ -585,6 +641,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
           if (VERIFIABLE_CODE_RX.test(rawPath) || domain === 'test') {
             lastCodeEditStep = stepIdx;
             codeFilesSet.add(shortPath);
+            codeFullPathsSet.add(rawPath);
             if (domain === 'code') {
               prodCodeFilesSet.add(shortPath);
             } else if (domain === 'test') {
@@ -600,6 +657,9 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
         }
       }
 
+      if (name === 'run_command') {
+        usedShellOrSubagentInTurn = true;
+      }
       if (name === 'run_command' && !nextFailed) {
         const cmd = unwrapNormalizedPath(args.CommandLine || '');
         if (TEST_COMMAND_RX.test(cmd)) {
@@ -619,10 +679,20 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     }
   }
 
-  // Do not block intermediate turns waiting on subagents or user answers
+  // Do not block intermediate turns waiting on user answers or in-flight subagents (Reactive Wakeup)
   const maxEditStep = Math.max(lastCodeEditStep, lastUiEditStep);
-  if (lastAskQuestionStep > maxEditStep || (lastSubagentSpawnStep > maxEditStep && maxEditStep === -1)) {
-    return { ...baseResult, skippedReason: 'awaiting_subagent_or_user' };
+  const awaitingInFlightSubagent =
+    lastSubagentSpawnStep > maxEditStep &&
+    (pendingSubagentIds.size > 0 || lastSubagentReplyStep < lastSubagentSpawnStep);
+  if (lastAskQuestionStep > maxEditStep || awaitingInFlightSubagent) {
+    return {
+      ...baseResult,
+      turnStartMs,
+      usedShellOrSubagentInTurn,
+      allowTestEdits,
+      editedCodeFullPaths: [...codeFullPathsSet],
+      skippedReason: awaitingInFlightSubagent ? 'awaiting_subagent_wakeup' : 'awaiting_subagent_or_user'
+    };
   }
 
   const hasProductionChanges = prodCodeFilesSet.size > 0 || uiFilesSet.size > 0;
@@ -689,8 +759,12 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     lastPassingTestStep,
     lastPassingUiVerifyStep,
     editedCodeFiles: [...codeFilesSet],
+    editedCodeFullPaths: [...codeFullPathsSet],
     editedUiFiles: [...uiFilesSet],
     tamperedTestDetails,
+    turnStartMs,
+    usedShellOrSubagentInTurn,
+    allowTestEdits,
     reasonIt
   };
 }

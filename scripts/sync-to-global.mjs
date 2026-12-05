@@ -626,12 +626,17 @@ export function syncPluginsToGlobal(options = {}) {
 
     // Sync enabled plugin L2c subagents to ~/.gemini/agents/<agent>.md for Cloud/Local discovery
     const pluginAgentsDir = path.join(src, 'agents');
-    if (!disabledPluginNames.has(pluginName) && fs.existsSync(pluginAgentsDir)) {
+    const agentFileNames = [];
+    if (fs.existsSync(pluginAgentsDir)) {
       const globalAgentsDir = options.globalAgentsDir || path.join(os.homedir(), '.gemini', 'agents');
       try {
-        fs.mkdirSync(globalAgentsDir, { recursive: true });
+        if (!disabledPluginNames.has(pluginName)) {
+          fs.mkdirSync(globalAgentsDir, { recursive: true });
+        }
         for (const agEntry of fs.readdirSync(pluginAgentsDir, { withFileTypes: true })) {
           if (!agEntry.isFile() || !agEntry.name.endsWith('.md')) continue;
+          agentFileNames.push(agEntry.name);
+          if (disabledPluginNames.has(pluginName)) continue;
           syncDirectoryContents(path.join(pluginAgentsDir, agEntry.name), path.join(globalAgentsDir, agEntry.name));
         }
       } catch {
@@ -644,7 +649,8 @@ export function syncPluginsToGlobal(options = {}) {
       version,
       hasRules: fs.existsSync(path.join(src, 'rules', 'AGENTS.md')),
       skills: skillNames.sort(),
-      scripts: scriptNames.sort()
+      scripts: scriptNames.sort(),
+      agents: agentFileNames.sort()
     });
   }
 
@@ -690,13 +696,16 @@ export function syncPluginsToGlobal(options = {}) {
   }
 
   const enabledCanonicalSkillNames = new Set();
+  const enabledCanonicalAgentFiles = new Set();
   for (const item of bootstrapCatalogItems) {
     if (!disabledPluginNames.has(item.name)) {
       for (const s of item.skills) enabledCanonicalSkillNames.add(s);
+      for (const a of item.agents || []) enabledCanonicalAgentFiles.add(a);
     }
   }
 
   let prunedDisabledSkillsCount = 0;
+  let prunedDisabledAgentsCount = 0;
   try {
     let cfgPlugins = {};
     if (fs.existsSync(globalConfigFile)) {
@@ -704,6 +713,9 @@ export function syncPluginsToGlobal(options = {}) {
       cfgPlugins = parsed?.plugins || {};
     }
     const dormantHeavySet = new Set(['science', 'data-agent-kit-plugin', 'flutter', 'firebase', 'google_maps_platform']);
+    const globalAgentsDir = options.globalAgentsDir || path.join(os.homedir(), '.gemini', 'agents');
+    const prevManagedAgents = new Set(Array.isArray(prevState.managedAgentFiles) ? prevState.managedAgentFiles : []);
+
     for (const pEntry of fs.readdirSync(globalPluginsDir, { withFileTypes: true })) {
       if (!pEntry.isDirectory()) continue;
       const isDisabled =
@@ -711,6 +723,22 @@ export function syncPluginsToGlobal(options = {}) {
         dormantHeavySet.has(pEntry.name) ||
         cfgPlugins[pEntry.name]?.enabled === false;
       if (!isDisabled) continue;
+
+      if (enabledCanonicalAgentFiles.size > 0 || fs.existsSync(globalAgentsDir)) {
+        const pAgentsDir = path.join(globalPluginsDir, pEntry.name, 'agents');
+        if (fs.existsSync(pAgentsDir)) {
+          for (const agEntry of fs.readdirSync(pAgentsDir, { withFileTypes: true })) {
+            if (!agEntry.isFile() || !agEntry.name.endsWith('.md')) continue;
+            enabledCanonicalAgentFiles.delete(agEntry.name);
+            const targetAgentFile = path.join(globalAgentsDir, agEntry.name);
+            if (fs.existsSync(targetAgentFile)) {
+              fs.rmSync(targetAgentFile, { force: true });
+              prunedDisabledAgentsCount++;
+            }
+          }
+        }
+      }
+
       const pSkillsDir = path.join(globalPluginsDir, pEntry.name, 'skills');
       if (!fs.existsSync(pSkillsDir)) continue;
       for (const sEntry of fs.readdirSync(pSkillsDir, { withFileTypes: true })) {
@@ -722,11 +750,27 @@ export function syncPluginsToGlobal(options = {}) {
         }
       }
     }
+
+    if (fs.existsSync(globalAgentsDir)) {
+      for (const oldAgentFile of prevManagedAgents) {
+        if (!enabledCanonicalAgentFiles.has(oldAgentFile)) {
+          const staleAgentPath = path.join(globalAgentsDir, oldAgentFile);
+          if (fs.existsSync(staleAgentPath)) {
+            fs.rmSync(staleAgentPath, { force: true });
+            prunedDisabledAgentsCount++;
+          }
+        }
+      }
+    }
+
     if (prunedDisabledSkillsCount > 0) {
       log(`   [OK] Pruned ${prunedDisabledSkillsCount} leaked skills from disabled plugins in ${globalSkillsDir}`);
     }
+    if (prunedDisabledAgentsCount > 0) {
+      log(`   [OK] Pruned ${prunedDisabledAgentsCount} stale/disabled subagents in ${globalAgentsDir}`);
+    }
   } catch {
-    // Ignore transient global skills cleanup errors
+    // Ignore transient global skills/agents cleanup errors
   }
 
   try {
@@ -845,6 +889,7 @@ export function syncPluginsToGlobal(options = {}) {
     syncedHeadSha: catalogMeta.headSha,
     syncedPluginCount: syncedPluginNames.length,
     syncedSkillsCount,
+    managedAgentFiles: [...enabledCanonicalAgentFiles].sort(),
     repoRoot,
     lastPullOk: pullResult.ok
   });
@@ -860,6 +905,7 @@ export function syncPluginsToGlobal(options = {}) {
     syncedSkillsCount,
     compactedSkillsCount,
     prunedDisabledSkillsCount,
+    prunedDisabledAgentsCount,
     fingerprint: catalogMeta.fingerprint,
     headSha: catalogMeta.headSha,
     pullResult

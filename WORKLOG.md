@@ -14,6 +14,14 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-05 — Rilascio `engineering-sobriety` v1.1.0 (`anti-ricettoni` `L2c`/`L3`), Pipeline `Stop` a 2 Stadi C#/xUnit e Agent Pruning
+- **Tipo**: Motore Algebrico First-Principles `L3`, Subagent Cieco `L2c`, Hook `PreInvocation`/`Stop` & Sync Globale (`plugins/engineering-sobriety/` v1.1.0, `plugins/engineering-workflow/`, `scripts/sync-to-global.mjs`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-05_anti-ricettoni-global-engine.md`](./.agents/worklog.d/2026-12-05_anti-ricettoni-global-engine.md)
+- **Sintesi**:
+  - Creati [`anti-ricettoni-engine.mjs`](./plugins/engineering-sobriety/core/anti-ricettoni-engine.mjs) (7 famiglie algebriche, `parseJsoncSafe`, `codeOnlyDiff`, catena anti-spoofing `sender=<uuid>`), CLI [`anti-ricettoni-diff.mjs`](./plugins/engineering-sobriety/scripts/anti-ricettoni-diff.mjs), [`sobriety-pre-hook.mjs`](./plugins/engineering-sobriety/scripts/sobriety-pre-hook.mjs) e subagent [`anti-ricettoni.md`](./plugins/engineering-sobriety/agents/anti-ricettoni.md); estesi [`review-guard-engine.mjs`](./plugins/engineering-workflow/core/review-guard-engine.mjs) (`.cs`/xUnit/`dotnet test`), [`diff-triage.mjs`](./plugins/engineering-workflow/scripts/diff-triage.mjs) (`collectScopedTurnGitDiff` `< 80 ms`), [`delivery-gate-hook.mjs`](./plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) (2 stadi) e [`sync-to-global.mjs`](./scripts/sync-to-global.mjs) (potatura `~/.gemini/agents/`, `167/167` test verdi).
+
+---
+
 ## 2026-11-25 — Bonifica Calchi Lessicali IT (`ondate`/`oracoli`) in `engineering-sobriety`, `ab-bench` e `skizzo`
 - **Tipo**: Auto-Apprendimento `L2a`/`L2b`/`L3`, Sobrietà Output & Test Invariante (`plugins/engineering-sobriety/`, `plugins/ab-bench/`, `plugins/skizzo/`)
 - **Dettagli**: [`.agents/worklog.d/2026-11-25_plain-italian-jargon-cleanup.md`](./.agents/worklog.d/2026-11-25_plain-italian-jargon-cleanup.md)

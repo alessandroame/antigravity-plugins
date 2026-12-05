@@ -1,0 +1,11 @@
+{
+  "engineering-sobriety-pre-gate": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/sobriety-pre-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

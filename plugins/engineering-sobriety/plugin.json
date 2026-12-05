@@ -1,11 +1,11 @@
 {
   "name": "engineering-sobriety",
-  "displayName": "Engineering Sobriety & Anti-Hype",
-  "description": "Impone rigore tecnico, assenza di convenevoli, divieto di marketing hype e adozione di linguaggio fattuale e diretto.",
-  "version": "1.0.0",
+  "displayName": "Engineering Sobriety, Anti-Hype & Anti-Ricettoni",
+  "description": "Impone rigore tecnico, assenza di convenevoli, divieto di marketing hype e verifica algebrica anti-euristiche (subagent cieco anti-ricettoni e analisi strutturale dei diff).",
+  "version": "1.1.0",
   "suggestedPrompts": [
+    "Esegui un audit anti-ricettoni sul git diff corrente verificando unità di misura e principio di sottrazione",
     "Esegui un audit del linguaggio e rimuovi termini promozionali",
-    "Riscrivi la documentazione eliminando aggettivi enfatici e fuffa",
-    "Analizza questo problema tecnico con rigore e zero convenevoli"
+    "Analizza questo problema fisico o algoritmico dai principi primi con zero scorciatoie empiriche"
   ]
 }

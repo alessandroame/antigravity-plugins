@@ -1,12 +1,9 @@
 #!/usr/bin/env node
 
-/**
- * Transcript-Verified Delivery Gate (Antigravity `Stop` Hook & CLI Verifier)
- * Cross-checks `transcript.jsonl` before the agent yields control to the human:
- * if source code or UI files were modified in the active turn without a subsequent
- * passing test execution or UI probe, forces a single automatic continuation (`decision: "continue"`).
- * Includes a strict 1-retry-per-edit-signature circuit breaker to prevent infinite loops.
- */
+// Transcript-Verified Delivery Gate (Antigravity `Stop` Hook & CLI Verifier)
+// Stage 1: Ensures code/UI edits are followed by passing tests, UI probes, and intact test assertions.
+// Stage 2: Runs 0-token scoped algebraic diff check (`anti-ricettoni-engine.mjs`) and escalates
+//          to the blind `anti-ricettoni` subagent ONLY when strict equations mutate or heuristic smells appear.
 
 import {
   existsSync,
@@ -18,10 +15,12 @@ import {
   writeFileSync
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyTranscriptDeliveryGate } from '../core/review-guard-engine.mjs';
-import { collectWorkspaceGitDiff } from './diff-triage.mjs';
+import { collectScopedTurnGitDiff, collectWorkspaceGitDiff, findGitRepoRoot } from './diff-triage.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const isDirectEntry =
   Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
@@ -90,7 +89,77 @@ function pruneStaleDeliveryState(analyticsDir) {
   }
 }
 
-function runCliCheck(argv) {
+async function loadAntiRicettoniEngineIfEnabled() {
+  try {
+    const cfgPath =
+      process.env.ANTIGRAVITY_CONFIG_PATH || join(homedir(), '.gemini', 'config', 'config.json');
+    if (existsSync(cfgPath)) {
+      const cfg = JSON.parse(readFileSync(cfgPath, 'utf-8').replace(/^\uFEFF/, ''));
+      if (cfg?.plugins?.['engineering-sobriety']?.enabled === false) {
+        return null;
+      }
+    }
+    const enginePath = resolve(__dirname, '..', '..', 'engineering-sobriety', 'core', 'anti-ricettoni-engine.mjs');
+    if (!existsSync(enginePath)) {
+      return null;
+    }
+    return await import(pathToFileURL(enginePath).href);
+  } catch {
+    return null;
+  }
+}
+
+function resolveEffectiveRepoRoot(payload, editedFullPaths) {
+  if (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) {
+    const fromWs = findGitRepoRoot(payload.workspacePaths[0]);
+    if (fromWs) return fromWs;
+  }
+  if (payload.cwd) {
+    const fromCwd = findGitRepoRoot(payload.cwd);
+    if (fromCwd) return fromCwd;
+  }
+  if (Array.isArray(editedFullPaths) && editedFullPaths.length > 0) {
+    const fromEdit = findGitRepoRoot(editedFullPaths[0]);
+    if (fromEdit) return fromEdit;
+  }
+  return null;
+}
+
+function isSessionPredatingAgentInstall(steps) {
+  if (process.env.ANTIGRAVITY_FORCE_ANTI_RICETTONI === '1') return false;
+  if (!Array.isArray(steps) || steps.length === 0) return false;
+  const firstCreated = steps[0]?.created_at ? Date.parse(steps[0].created_at) : 0;
+  if (!Number.isFinite(firstCreated) || firstCreated <= 0) return false;
+
+  const globalAgentFile =
+    process.env.ANTIGRAVITY_AGENTS_DIR
+      ? join(resolve(process.env.ANTIGRAVITY_AGENTS_DIR), 'anti-ricettoni.md')
+      : join(homedir(), '.gemini', 'agents', 'anti-ricettoni.md');
+
+  if (!existsSync(globalAgentFile)) {
+    // Subagent is not yet synced into ~/.gemini/agents/, so active IDE sessions cannot invoke it
+    return true;
+  }
+  try {
+    const st = statSync(globalAgentFile);
+    const installedMs = st.birthtimeMs && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+    return firstCreated < installedMs - 1000;
+  } catch {
+    return false;
+  }
+}
+
+function extractLastUserPromptText(steps) {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i];
+    if (s.type === 'USER_INPUT' || s.source === 'USER_EXPLICIT' || s.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+      return typeof s.content === 'string' ? s.content : '';
+    }
+  }
+  return '';
+}
+
+async function runCliCheck(argv) {
   let transcriptPath = '';
   let repoPath = '';
   const allowTestEdits = argv.includes('--allow-test-edits');
@@ -112,8 +181,19 @@ function runCliCheck(argv) {
   const diffText = repoPath && existsSync(repoPath) ? collectWorkspaceGitDiff(repoPath) : '';
   const verdict = verifyTranscriptDeliveryGate(steps, { diffText, allowTestEdits });
 
+  let antiRicettoni = null;
+  const engine = await loadAntiRicettoniEngineIfEnabled();
+  if (engine && diffText) {
+    antiRicettoni = engine.analyzeGitDiffForAntiRicettoni(diffText, {
+      repoRoot: repoPath,
+      allowTestEdits: verdict.allowTestEdits,
+      userPromptText: extractLastUserPromptText(steps)
+    });
+  }
+
+  const combined = { ...verdict, antiRicettoni };
   if (jsonOutput) {
-    console.log(JSON.stringify(verdict, null, 2));
+    console.log(JSON.stringify(combined, null, 2));
   } else {
     console.log(`=== TRANSCRIPT DELIVERY RECEIPT VERIFIER (${verdict.ok ? 'PASS' : 'FAIL'}) ===`);
     console.log(`Last Code Edit Step    : ${verdict.lastCodeEditStep}`);
@@ -121,6 +201,9 @@ function runCliCheck(argv) {
     console.log(`Last UI Edit Step      : ${verdict.lastUiEditStep}`);
     console.log(`Last UI Probe Step     : ${verdict.lastPassingUiVerifyStep}`);
     console.log(`Test Integrity         : ${verdict.testIntegrityViolation ? 'BLOCK' : 'PASS'}`);
+    if (antiRicettoni) {
+      console.log(`Anti-Ricettoni Status  : ${antiRicettoni.status} (smells=${antiRicettoni.smellCount}, mathLines=${antiRicettoni.algebraicMutationLines})`);
+    }
     if (!verdict.ok) {
       console.log(`Reason                 : ${verdict.reasonIt}`);
     }
@@ -145,7 +228,6 @@ async function runStopHook() {
     process.exit(0);
   }
 
-  // Only inspect normal turn completions when no background work is pending
   if (payload.terminationReason && payload.terminationReason !== 'NO_TOOL_CALL') {
     process.stdout.write('{}\n');
     process.exit(0);
@@ -156,9 +238,10 @@ async function runStopHook() {
   }
 
   const conversationId = payload.conversationId || 'unknown-session';
+  const brainDir = getBrainDir();
   const transcriptPath =
     payload.transcriptPath ||
-    join(getBrainDir(), conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
 
   if (!existsSync(transcriptPath)) {
     process.stdout.write('{}\n');
@@ -166,42 +249,117 @@ async function runStopHook() {
   }
 
   const steps = parseTranscriptSteps(transcriptPath);
-  const verdict = verifyTranscriptDeliveryGate(steps);
-
-  const analyticsDir = getAnalyticsDir();
-  mkdirSync(analyticsDir, { recursive: true });
-  pruneStaleDeliveryState(analyticsDir);
-
-  const stateFile = join(analyticsDir, `.delivery_gate_${conversationId}.json`);
-
-  if (verdict.ok) {
+  const initialPass = verifyTranscriptDeliveryGate(steps);
+  if (initialPass.skippedReason) {
     process.stdout.write('{}\n');
     process.exit(0);
   }
 
-  // Circuit breaker: remind at most once per unique (lastCodeEditStep, lastUiEditStep, testIntegrityViolation) signature
-  const editSignature = `${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}`;
-  let prevState = { lastRemindedSignature: '', reminderCount: 0 };
+  const repoRoot = resolveEffectiveRepoRoot(payload, initialPass.editedCodeFullPaths);
+  const scopedDiff = repoRoot
+    ? collectScopedTurnGitDiff(repoRoot, {
+        candidatePaths: initialPass.editedCodeFullPaths,
+        turnStartMs: initialPass.turnStartMs,
+        includeRecentModified: initialPass.usedShellOrSubagentInTurn
+      })
+    : '';
+
+  const verdict = scopedDiff
+    ? verifyTranscriptDeliveryGate(steps, { diffText: scopedDiff })
+    : initialPass;
+
+  if (verdict.skippedReason) {
+    process.stdout.write('{}\n');
+    process.exit(0);
+  }
+
+  const analyticsDir = getAnalyticsDir();
+  mkdirSync(analyticsDir, { recursive: true });
+  pruneStaleDeliveryState(analyticsDir);
+  const stateFile = join(analyticsDir, `.delivery_gate_${conversationId}.json`);
+
+  let prevState = { lastRemindedSignature: '', remindedStageKeys: [], reminderCount: 0 };
   if (existsSync(stateFile)) {
     try {
-      prevState = JSON.parse(readFileSync(stateFile, 'utf-8'));
+      const loaded = JSON.parse(readFileSync(stateFile, 'utf-8'));
+      prevState = {
+        lastRemindedSignature: loaded.lastRemindedSignature || '',
+        remindedStageKeys: Array.isArray(loaded.remindedStageKeys) ? loaded.remindedStageKeys : [],
+        reminderCount: loaded.reminderCount || 0
+      };
     } catch {
       // Ignore corrupted state
     }
   }
 
-  if (prevState.lastRemindedSignature === editSignature) {
+  let activeStage = null;
+  let activeReasonIt = '';
+  let diffHash8 = '00000000';
+
+  // Stage 1: Tests, UI Probe, and Test Assertion Integrity take precedence
+  if (!verdict.ok) {
+    activeStage = 'STAGE_1_VERIFY';
+    activeReasonIt = verdict.reasonIt;
+  } else if (scopedDiff && verdict.lastCodeEditStep >= 0 && !isSessionPredatingAgentInstall(steps)) {
+    // Stage 2: 0-token Algebraic Anti-Ricettoni Diff Scan & Selective Blind Subagent Escalation
+    const engine = await loadAntiRicettoniEngineIfEnabled();
+    if (engine) {
+      const arReport = engine.analyzeGitDiffForAntiRicettoni(scopedDiff, {
+        repoRoot,
+        allowTestEdits: verdict.allowTestEdits,
+        userPromptText: extractLastUserPromptText(steps)
+      });
+      diffHash8 = arReport.diffHash8;
+
+      if (arReport.requiresSubagentAudit) {
+        const auditCheck = engine.verifyAntiRicettoniTranscriptAudit(steps, verdict.lastCodeEditStep, {
+          brainDir
+        });
+        if (auditCheck.pending) {
+          process.stdout.write('{}\n');
+          process.exit(0);
+        }
+        if (!auditCheck.invoked || !auditCheck.verdict) {
+          activeStage = 'STAGE_2_ANTI_RICETTONI';
+          const smellSummary =
+            arReport.smells.length > 0
+              ? arReport.smells
+                  .slice(0, 3)
+                  .map((s) => `${s.family} in ${s.file}:${s.line}`)
+                  .join('; ')
+              : `${arReport.algebraicMutationLines} righe algebriche mutate in ${arReport.strictFilesTouched.join(', ')}`;
+          activeReasonIt = `[ANTI-RICETTONI POST-EDIT] Rilevate modifiche algebriche o segnali euristici nel diff del turno (${smellSummary}). Invoca ora in sola lettura il subagent \`anti-ricettoni\` (\`ANTI_RICETTONI_MODE: POST-EDIT\`) passandogli solo il requisito utente e l'output di \`anti-ricettoni-diff.mjs --code-only\` (senza giustificazioni discorsive) prima di concludere.`;
+        } else if (auditCheck.verdict === 'BLOCK') {
+          activeStage = 'STAGE_3_UNRESOLVED_BLOCK';
+          activeReasonIt = `[ANTI-RICETTONI BLOCK] Il subagent \`anti-ricettoni\` ha emesso verdetto \`BLOCK\` sul codice corrente. Rimuovi l'euristica seguendo il Principio di Sottrazione (rieseguendo i test) oppure, se un test preesistente usa una soglia empirica incompatibile, fermati mostrando la tabella \`Stop-on-Test-Conflict\` e chiedi consenso all'utente con \`ask_question\`.`;
+        }
+      }
+    }
+  }
+
+  if (!activeStage) {
     process.stdout.write('{}\n');
     process.exit(0);
   }
 
+  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}`;
+  if (
+    prevState.remindedStageKeys.includes(stageKey) ||
+    prevState.lastRemindedSignature === stageKey
+  ) {
+    process.stdout.write('{}\n');
+    process.exit(0);
+  }
+
+  const updatedKeys = [...prevState.remindedStageKeys.slice(-15), stageKey];
   try {
     writeFileSync(
       stateFile,
       JSON.stringify(
         {
-          lastRemindedSignature: editSignature,
-          reminderCount: (prevState.reminderCount || 0) + 1,
+          lastRemindedSignature: stageKey,
+          remindedStageKeys: updatedKeys,
+          reminderCount: prevState.reminderCount + 1,
           updatedAt: new Date().toISOString()
         },
         null,
@@ -216,7 +374,7 @@ async function runStopHook() {
   process.stdout.write(
     JSON.stringify({
       decision: 'continue',
-      reason: verdict.reasonIt
+      reason: activeReasonIt
     }) + '\n'
   );
   process.exit(0);
@@ -224,7 +382,10 @@ async function runStopHook() {
 
 if (isDirectEntry) {
   if (isCliCheckMode) {
-    runCliCheck(process.argv.slice(2));
+    runCliCheck(process.argv.slice(2)).catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
   } else {
     runStopHook().catch(() => {
       process.stdout.write('{}\n');
