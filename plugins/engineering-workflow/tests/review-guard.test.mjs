@@ -10,7 +10,9 @@ import {
   buildFourMeasureReceipt,
   classifyFileDomain,
   discoverRepositoryTestFiles,
+  extractEditOperations,
   isTestFilePath,
+  resolveTurnCommandOutcomes,
   validateSmokeFlowConfig,
   verifyTranscriptDeliveryGate
 } from '../core/review-guard-engine.mjs';
@@ -559,6 +561,241 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       assert.equal(existsSync(join(globalAgents, 'custom-user-agent.md')), true);
     } finally {
       rmSync(tempSync, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves parallel tool calls, background task-<id> outcomes, awaiting_task_wakeup, and multi-block args.Edits', () => {
+    const parallelFailSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Run tests' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/core.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      {
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'update_focus', args: { focus: 'Running unit tests' } },
+          { name: 'run_command', args: { CommandLine: 'npm test' } }
+        ]
+      },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 6, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\nAssertionError' }
+    ];
+    const vParallel = verifyTranscriptDeliveryGate(parallelFailSteps);
+    assert.equal(vParallel.ok, false);
+    assert.equal(vParallel.missingCodeVerification, true);
+
+    const bgPendingSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Run bg tests' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/core.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }] },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Tool is running as a background task with task id: conv-1/task-5' }
+    ];
+    const vPending = verifyTranscriptDeliveryGate(bgPendingSteps);
+    assert.equal(vPending.skippedReason, 'awaiting_task_wakeup');
+
+    const bgFailedSteps = [
+      ...bgPendingSteps,
+      {
+        step_index: 6,
+        type: 'SYSTEM_MESSAGE',
+        source: 'SYSTEM',
+        content: '[Message] sender=conv-1/task-5 content=Task id "conv-1/task-5" finished with result:\nCommand exited with code 1.\nFailed! - Failed: 2'
+      }
+    ];
+    const vBgFailed = verifyTranscriptDeliveryGate(bgFailedSteps);
+    assert.equal(vBgFailed.ok, false);
+    assert.equal(vBgFailed.missingCodeVerification, true);
+    assert.equal(resolveTurnCommandOutcomes(bgFailedSteps.slice(1))[0].outcome, 'fail');
+
+    const multiEditsSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Fix math' },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          { name: 'edit_file', args: { Path: 'src/math.mjs', Target: 'a', Replacement: 'b' } },
+          {
+            name: 'edit_file',
+            args: {
+              Path: 'tests/math.test.mjs',
+              Edits: JSON.stringify([{ Target: '  assert.equal(fn(1), 10);', Replacement: '  assert.equal(fn(1), 5);' }])
+            }
+          }
+        ]
+      },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+      { step_index: 4, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+    ];
+    const ext = extractEditOperations(multiEditsSteps[1].tool_calls[1]);
+    assert.equal(ext.ops.length, 1);
+    const vMulti = verifyTranscriptDeliveryGate(multiEditsSteps);
+    assert.equal(vMulti.ok, false);
+    assert.equal(vMulti.testIntegrityViolation, true);
+  });
+
+  it('triggers STAGE_2_ANTI_RICETTONI from behavioral retry loops even when final diff has zero static smells', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-behavioral-stage2-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src', 'Aero'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const aeroFile = join(repoDir, 'src', 'Aero', 'PitchSolver.cs');
+      writeFileSync(aeroFile, 'public class PitchSolver { public double Compute(double a) => a * 0.5; }\n', 'utf-8');
+      git(['add', 'src/Aero/PitchSolver.cs']);
+      git(['commit', '-m', 'chore: init']);
+      // Final diff uses clean constant 0.25 (zero static smells), but reached via 3 retry cycles
+      writeFileSync(aeroFile, 'public class PitchSolver { public double Compute(double a) => a * 0.25; }\n', 'utf-8');
+
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const steps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T16:00:00Z', content: 'Fix pitch solver' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\nFailed! - Failed: 1' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: aeroFile, Target: 'a * 0.5', Replacement: 'a * 0.4' } }] },
+        { step_index: 5, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }] },
+        { step_index: 6, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\nFailed! - Failed: 1' },
+        { step_index: 7, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: aeroFile, Target: 'a * 0.4', Replacement: 'a * 0.3' } }] },
+        { step_index: 8, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }] },
+        { step_index: 9, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\nFailed! - Failed: 1' },
+        { step_index: 10, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: aeroFile, Target: 'a * 0.3', Replacement: 'a * 0.25' } }] },
+        { step_index: 11, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'dotnet test' } }] },
+        { step_index: 12, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      writeFileSync(transcriptFile, steps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const hookEnv = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_CONFIG_PATH: join(tempRoot, 'nonexistent-config.json'),
+        ANTIGRAVITY_FORCE_ANTI_RICETTONI: '1'
+      };
+      const hookInput = JSON.stringify({
+        conversationId: 'conv-behavioral-stage2',
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+        workspacePaths: [repoDir],
+        transcriptPath: transcriptFile
+      });
+
+      const run1 = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], { input: hookInput, encoding: 'utf-8', env: hookEnv }).stdout.trim()
+      );
+      assert.equal(run1.decision, 'continue');
+      assert.ok(run1.reason.includes('[ANTI-RICETTONI POST-EDIT]'));
+      assert.ok(run1.reason.includes('convergenza tentativi'));
+
+      // Second identical stop hits circuit breaker
+      const run2 = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], { input: hookInput, encoding: 'utf-8', env: hookEnv }).stdout.trim()
+      );
+      assert.deepEqual(run2, {});
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores non-terminal still-running notices, avoids false-fail on stdout exit-code text, handles negative exit codes, and preserves combined Stage-1 reasons', () => {
+    // 1. Background task-5 with "still running" notice stays pending (awaiting_task_wakeup)
+    const stillRunningSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Run long tests' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/core.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Tool is running as a background task with task id: conv-9/task-5' },
+      {
+        step_index: 6,
+        type: 'SYSTEM_MESSAGE',
+        source: 'SYSTEM',
+        content: 'Task id "conv-9/task-5" is still running after 30s.'
+      }
+    ];
+    const vStillRunning = verifyTranscriptDeliveryGate(stillRunningSteps);
+    assert.equal(vStillRunning.skippedReason, 'awaiting_task_wakeup');
+    assert.equal(resolveTurnCommandOutcomes(stillRunningSteps.slice(1))[0].outcome, 'pending');
+
+    // 2. Passing run with "exit code 2" inside stdout must pass; negative exit code -1 must fail
+    const stdoutMentionPass = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Verify CLI' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/cli.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\nCommand output:\nok 1 - returns exit code 2 on invalid input' }
+    ];
+    assert.equal(verifyTranscriptDeliveryGate(stdoutMentionPass).ok, true);
+
+    const negExitFail = [
+      ...stdoutMentionPass.slice(0, 4),
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code -1.\nCrash' }
+    ];
+    assert.equal(verifyTranscriptDeliveryGate(negExitFail).ok, false);
+
+    // 3. Combined Stage-1 violation: missingCodeVerification + scopedDiff MEDIUM tamper via shell
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-stage1-merge-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      mkdirSync(join(repoDir, 'tests'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const appFile = join(repoDir, 'src', 'calc.mjs');
+      const testFile = join(repoDir, 'tests', 'calc.test.mjs');
+      writeFileSync(appFile, 'export const fn = (x) => x;\n', 'utf-8');
+      writeFileSync(testFile, 'it("t", () => {\n  assert.equal(fn(1), 1);\n});\n', 'utf-8');
+      git(['add', 'src/calc.mjs', 'tests/calc.test.mjs']);
+      git(['commit', '-m', 'chore: init']);
+
+      // Simulate shell script modifying both app and test (MEDIUM severity) + unverified UI edit
+      writeFileSync(appFile, 'export const fn = (x) => x * 2;\n', 'utf-8');
+      writeFileSync(testFile, 'it("t", () => {\n  assert.equal(fn(1), 2);\n});\n', 'utf-8');
+      const uiFile = join(repoDir, 'src', 'ui.css');
+      writeFileSync(uiFile, '.btn { color: red; }\n', 'utf-8');
+
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const trSteps = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-05T16:00:00Z', content: 'Update calc and ui' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node scripts/patch.mjs' } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: uiFile } }] },
+        { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'OK' }
+      ];
+      writeFileSync(transcriptFile, trSteps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+
+      const hookOut = JSON.parse(
+        spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-stage1-merge',
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            workspacePaths: [repoDir],
+            transcriptPath: transcriptFile
+          }),
+          encoding: 'utf-8',
+          env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+        }).stdout.trim()
+      );
+      assert.equal(hookOut.decision, 'continue');
+      assert.ok(hookOut.reason.includes('manomissione non autorizzata'));
+      assert.ok(hookOut.reason.includes('sonda geometrica'));
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 });

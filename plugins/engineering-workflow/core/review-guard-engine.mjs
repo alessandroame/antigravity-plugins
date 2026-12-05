@@ -121,6 +121,303 @@ function unwrapTranscriptString(raw) {
   return text;
 }
 
+function parseEditItemsArray(rawVal, targetKey, replacementKey) {
+  if (Array.isArray(rawVal)) {
+    return rawVal
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        target: String(item[targetKey] ?? ''),
+        replacement: String(item[replacementKey] ?? '')
+      }))
+      .filter((op) => op.target.length > 0 || op.replacement.length > 0);
+  }
+  if (typeof rawVal !== 'string' || !rawVal.trim()) return [];
+  const unwrapped = unwrapTranscriptString(rawVal);
+  try {
+    const parsed = JSON.parse(unwrapped);
+    if (Array.isArray(parsed)) {
+      return parseEditItemsArray(parsed, targetKey, replacementKey);
+    }
+  } catch {
+    // Fallback for truncated JSON strings inside transcript previews
+  }
+  const ops = [];
+  const pairRx = new RegExp(
+    `"${targetKey}"\\s*:\\s*"((?:\\\\.|[^"])*)"[\\s\\S]*?"${replacementKey}"\\s*:\\s*"((?:\\\\.|[^"])*)`,
+    'g'
+  );
+  let match;
+  while ((match = pairRx.exec(unwrapped)) !== null) {
+    ops.push({
+      target: unwrapTranscriptString(`"${match[1]}"`),
+      replacement: unwrapTranscriptString(`"${match[2]}"`)
+    });
+  }
+  return ops;
+}
+
+/**
+ * Extracts normalized file path and all target/replacement operations from an edit/write tool call,
+ * supporting single Target/Replacement as well as multi-block `Edits` and `ReplacementChunks`.
+ * @param {{ name?: string, args?: Record<string, unknown> }} toolCall
+ * @returns {{ name: string, path: string, ops: Array<{ target: string, replacement: string }> } | null}
+ */
+export function extractEditOperations(toolCall) {
+  const name = String(toolCall?.name || '').trim();
+  if (
+    name !== 'edit_file' &&
+    name !== 'write_file' &&
+    name !== 'replace_file_content' &&
+    name !== 'multi_replace_file_content'
+  ) {
+    return null;
+  }
+  const args = toolCall?.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  const path = unwrapNormalizedPath(args.Path || args.TargetFile || '');
+  const ops = [];
+
+  if (args.Edits !== undefined) {
+    ops.push(...parseEditItemsArray(args.Edits, 'Target', 'Replacement'));
+  }
+  if (args.ReplacementChunks !== undefined) {
+    ops.push(...parseEditItemsArray(args.ReplacementChunks, 'TargetContent', 'ReplacementContent'));
+  }
+
+  const singleTarget = unwrapTranscriptString(args.Target ?? args.TargetContent ?? '');
+  const singleReplacement = unwrapTranscriptString(args.Replacement ?? args.ReplacementContent ?? args.Content ?? '');
+  if (ops.length === 0 && (singleTarget.length > 0 || singleReplacement.length > 0 || name === 'write_file')) {
+    ops.push({ target: singleTarget, replacement: singleReplacement });
+  }
+
+  return { name, path, ops };
+}
+
+function buildHeadTailSnippet(text, halfLen = 600) {
+  if (typeof text !== 'string' || !text) return '';
+  if (text.length <= halfLen * 2) return text;
+  return `${text.slice(0, halfLen)}\n...\n${text.slice(-halfLen)}`;
+}
+
+function isSystemMessageStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  return step.type === 'SYSTEM_MESSAGE' || step.source === 'SYSTEM' || step.source === 'SYSTEM_SDK';
+}
+
+function isToolResultStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  if (isSystemMessageStep(step)) return false;
+  if (step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT' || step.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+    return false;
+  }
+  if (step.type === 'PLANNER_RESPONSE' || Array.isArray(step.tool_calls)) return false;
+  return step.type === 'GENERIC' || step.status !== undefined || typeof step.content === 'string';
+}
+
+function isFailedCommandOutput(resStatus, text) {
+  if (resStatus === 'ERROR') return true;
+  if (typeof text !== 'string' || !text) return false;
+  const headerMatch = text.match(/(?:^|\r?\n)Command exited with code\s+(-?\d+)\b/i);
+  if (headerMatch) {
+    return Number(headerMatch[1]) !== 0;
+  }
+  if (/exit(?:ed with)? code[:\s]+(-?[1-9]\d*)/i.test(text)) return true;
+  if (/\bFailed!\s+-\s+Failed:\s+[1-9]\d*|\bAssertionError\b|\bnot ok\s+\d+\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+const TERMINAL_TASK_MSG_RX =
+  /(?:finished with result|Command exited with code|exited with code|terminated|failed with error)/i;
+
+function isTerminalTaskMessage(content) {
+  if (typeof content !== 'string' || !content) return false;
+  if (/\bstill running\b/i.test(content) && !/(?:finished with result|Command exited with code)/i.test(content)) {
+    return false;
+  }
+  return TERMINAL_TASK_MSG_RX.test(content);
+}
+
+/**
+ * Correlates assistant command/UI tool calls in an active turn with both parallel synchronous
+ * result steps and asynchronous background `task-<id>` completion SYSTEM_MESSAGEs.
+ * @param {Array<Record<string, any>>} turnSteps
+ * @returns {Array<{
+ *   toolName: string,
+ *   commandLine: string,
+ *   isTestCommand: boolean,
+ *   isUiVerifyCommand: boolean,
+ *   isUiMcpTool: boolean,
+ *   launchStepIdx: number,
+ *   resolvedStepIdx: number,
+ *   isBackground: boolean,
+ *   taskId: string | null,
+ *   outcome: 'pass' | 'fail' | 'pending',
+ *   outputSnippet: string
+ * }>}
+ */
+export function resolveTurnCommandOutcomes(turnSteps) {
+  if (!Array.isArray(turnSteps) || turnSteps.length === 0) return [];
+
+  // Map background task completion SYSTEM_MESSAGEs by task-<id>
+  const taskCompletions = new Map();
+  for (let i = 0; i < turnSteps.length; i++) {
+    const st = turnSteps[i];
+    if (!isSystemMessageStep(st)) continue;
+    const content = typeof st.content === 'string' ? st.content : '';
+    const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
+    const idMatch =
+      content.match(/sender=[^/\s]+\/task-(\d+)\b/i) ||
+      content.match(/Task id\s+"[^"]*?task-(\d+)"/i);
+    if (idMatch) {
+      const taskId = idMatch[1];
+      const list = taskCompletions.get(taskId) || [];
+      list.push({ stepIdx, content });
+      taskCompletions.set(taskId, list);
+    }
+  }
+
+  const outcomes = [];
+  for (let i = 0; i < turnSteps.length; i++) {
+    const step = turnSteps[i];
+    const toolCalls = Array.isArray(step?.tool_calls) ? step.tool_calls : [];
+    if (toolCalls.length === 0) continue;
+
+    const launchStepIdx = typeof step.step_index === 'number' ? step.step_index : i;
+    const resultSteps = [];
+    for (let j = i + 1; j < turnSteps.length; j++) {
+      const candidate = turnSteps[j];
+      if (isSystemMessageStep(candidate)) continue;
+      if (
+        candidate?.type === 'PLANNER_RESPONSE' ||
+        candidate?.type === 'USER_INPUT' ||
+        candidate?.source === 'USER_EXPLICIT' ||
+        Array.isArray(candidate?.tool_calls)
+      ) {
+        break;
+      }
+      if (isToolResultStep(candidate)) {
+        resultSteps.push({ step: candidate, fallbackIdx: j });
+      }
+    }
+
+    const usedResultIndices = new Set();
+    for (let k = 0; k < toolCalls.length; k++) {
+      const tc = toolCalls[k];
+      if (!tc || !tc.name) continue;
+      const toolName = String(tc.name);
+      const args = tc.args || {};
+
+      const isRunCommand = toolName === 'run_command';
+      const mcpToolName = toolName === 'call_mcp_tool' ? String(args.ToolName || '') : toolName;
+      const isUiMcpTool = UI_VERIFY_MCP_TOOLS.has(mcpToolName);
+      if (!isRunCommand && !isUiMcpTool) continue;
+
+      const commandLine = isRunCommand ? unwrapNormalizedPath(args.CommandLine || '') : '';
+      const isTestCommand = isRunCommand && TEST_COMMAND_RX.test(commandLine);
+      const isUiVerifyCommand = (isRunCommand && UI_VERIFY_COMMAND_RX.test(commandLine)) || isUiMcpTool;
+
+      let resEntry = null;
+      if (resultSteps[k] && !usedResultIndices.has(k)) {
+        resEntry = resultSteps[k];
+        usedResultIndices.add(k);
+      } else if (resultSteps.length > 0 && isRunCommand) {
+        const fallbackIdx = resultSteps.findIndex(
+          (cand, idx) =>
+            !usedResultIndices.has(idx) &&
+            typeof cand?.step?.content === 'string' &&
+            /(?:Command exited with code|background task with task id|Command output:|Failed!|AssertionError)/i.test(
+              cand.step.content
+            )
+        );
+        if (fallbackIdx !== -1) {
+          resEntry = resultSteps[fallbackIdx];
+          usedResultIndices.add(fallbackIdx);
+        }
+      }
+      if (!resEntry) {
+        outcomes.push({
+          toolName,
+          commandLine,
+          isTestCommand,
+          isUiVerifyCommand,
+          isUiMcpTool,
+          launchStepIdx,
+          resolvedStepIdx: launchStepIdx,
+          isBackground: false,
+          taskId: null,
+          outcome: 'pass',
+          outputSnippet: ''
+        });
+        continue;
+      }
+
+      const resStep = resEntry.step;
+      const resContent = typeof resStep.content === 'string' ? resStep.content : '';
+      const bgTaskMatch =
+        resContent.match(/background task with task id:\s*[^\s]*?task-(\d+)/i) ||
+        (resStep.status === 'RUNNING' ? resContent.match(/\btask-(\d+)\b/i) : null);
+
+      if (bgTaskMatch) {
+        const taskId = bgTaskMatch[1];
+        const candidates = taskCompletions.get(taskId) || [];
+        const completion =
+          candidates.find((c) => c.stepIdx > launchStepIdx && isTerminalTaskMessage(c.content)) || null;
+
+        if (!completion) {
+          outcomes.push({
+            toolName,
+            commandLine,
+            isTestCommand,
+            isUiVerifyCommand,
+            isUiMcpTool,
+            launchStepIdx,
+            resolvedStepIdx: launchStepIdx,
+            isBackground: true,
+            taskId,
+            outcome: 'pending',
+            outputSnippet: buildHeadTailSnippet(resContent)
+          });
+        } else {
+          const failed = isFailedCommandOutput('', completion.content);
+          outcomes.push({
+            toolName,
+            commandLine,
+            isTestCommand,
+            isUiVerifyCommand,
+            isUiMcpTool,
+            launchStepIdx,
+            resolvedStepIdx: completion.stepIdx,
+            isBackground: true,
+            taskId,
+            outcome: failed ? 'fail' : 'pass',
+            outputSnippet: buildHeadTailSnippet(completion.content)
+          });
+        }
+        continue;
+      }
+
+      const failed = isFailedCommandOutput(resStep.status, resContent);
+      const resStepIdx = typeof resStep.step_index === 'number' ? resStep.step_index : resEntry.fallbackIdx;
+      outcomes.push({
+        toolName,
+        commandLine,
+        isTestCommand,
+        isUiVerifyCommand,
+        isUiMcpTool,
+        launchStepIdx,
+        resolvedStepIdx: resStepIdx,
+        isBackground: false,
+        taskId: null,
+        outcome: failed ? 'fail' : 'pass',
+        outputSnippet: buildHeadTailSnippet(resContent)
+      });
+    }
+  }
+
+  return outcomes;
+}
+
 /**
  * Inspects an in-transcript edit_file / write_file call on a test file for deleted/weakened assertions or faux-tests.
  * @param {{ name: string, path: string, target: string, replacement: string }} editOp
@@ -500,7 +797,9 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     tamperedTestDetails: [],
     turnStartMs: 0,
     usedShellOrSubagentInTurn: false,
+    hasProductionChanges: false,
     allowTestEdits: false,
+    resolvedCommandRuns: [],
     reasonIt: ''
   };
 
@@ -560,8 +859,6 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
 
   let lastCodeEditStep = -1;
   let lastUiEditStep = -1;
-  let lastPassingTestStep = -1;
-  let lastPassingUiVerifyStep = -1;
   let lastSubagentSpawnStep = -1;
   let lastSubagentReplyStep = -1;
   let lastAskQuestionStep = -1;
@@ -580,7 +877,7 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     const toolCalls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
     const stepContent = typeof step.content === 'string' ? step.content : '';
 
-    if (step.type === 'SYSTEM_MESSAGE' || step.source === 'SYSTEM') {
+    if (isSystemMessageStep(step)) {
       const senderMatch = stepContent.match(/\[Message\]\s+timestamp=\S+\s+sender=([0-9a-f-]{36})\b/i);
       if (senderMatch) {
         pendingSubagentIds.delete(senderMatch[1].toLowerCase());
@@ -588,17 +885,9 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
       }
     }
 
-    // Look ahead one step to detect explicit command failure
-    const nextStep = turnSteps[i + 1];
-    const nextFailed =
-      nextStep &&
-      (nextStep.status === 'ERROR' ||
-        (typeof nextStep.content === 'string' && /Command exited with code [^0]/i.test(nextStep.content)));
-
     for (const tc of toolCalls) {
       if (!tc || !tc.name) continue;
       const name = tc.name;
-      const args = tc.args || {};
 
       if (name === 'invoke_subagent') {
         lastSubagentSpawnStep = stepIdx;
@@ -614,14 +903,13 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
       if (name === 'ask_question') {
         lastAskQuestionStep = stepIdx;
       }
+      if (name === 'run_command') {
+        usedShellOrSubagentInTurn = true;
+      }
 
-      if (
-        name === 'edit_file' ||
-        name === 'write_file' ||
-        name === 'replace_file_content' ||
-        name === 'multi_replace_file_content'
-      ) {
-        const rawPath = unwrapNormalizedPath(args.Path || args.TargetFile || '');
+      const extractedEdit = extractEditOperations(tc);
+      if (extractedEdit) {
+        const rawPath = extractedEdit.path;
         if (!rawPath || SCRATCH_OR_BRAIN_RX.test(rawPath) || COGNITIVE_OR_DOC_RX.test(rawPath)) {
           continue;
         }
@@ -645,53 +933,65 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
             if (domain === 'code') {
               prodCodeFilesSet.add(shortPath);
             } else if (domain === 'test') {
-              testEditOps.push({
-                stepIdx,
-                name,
-                path: shortPath,
-                target: String(args.Target || args.TargetContent || ''),
-                replacement: String(args.Replacement || args.ReplacementContent || args.Content || '')
-              });
+              for (const op of extractedEdit.ops) {
+                testEditOps.push({
+                  stepIdx,
+                  name: extractedEdit.name,
+                  path: shortPath,
+                  target: op.target,
+                  replacement: op.replacement
+                });
+              }
             }
           }
-        }
-      }
-
-      if (name === 'run_command') {
-        usedShellOrSubagentInTurn = true;
-      }
-      if (name === 'run_command' && !nextFailed) {
-        const cmd = unwrapNormalizedPath(args.CommandLine || '');
-        if (TEST_COMMAND_RX.test(cmd)) {
-          lastPassingTestStep = stepIdx;
-        }
-        if (UI_VERIFY_COMMAND_RX.test(cmd)) {
-          lastPassingUiVerifyStep = stepIdx;
-        }
-      }
-
-      if (!nextFailed) {
-        const mcpToolName = name === 'call_mcp_tool' ? String(args.ToolName || '') : name;
-        if (UI_VERIFY_MCP_TOOLS.has(mcpToolName)) {
-          lastPassingUiVerifyStep = stepIdx;
         }
       }
     }
   }
 
-  // Do not block intermediate turns waiting on user answers or in-flight subagents (Reactive Wakeup)
+  const resolvedCommandRuns = resolveTurnCommandOutcomes(turnSteps);
+  let lastPassingTestStep = -1;
+  let lastPassingUiVerifyStep = -1;
+  let hasPendingTestTask = false;
+
+  for (const run of resolvedCommandRuns) {
+    if (run.outcome === 'pass') {
+      if (run.isTestCommand && run.launchStepIdx > lastPassingTestStep) {
+        lastPassingTestStep = run.launchStepIdx;
+      }
+      if (run.isUiVerifyCommand && run.launchStepIdx > lastPassingUiVerifyStep) {
+        lastPassingUiVerifyStep = run.launchStepIdx;
+      }
+    } else if (run.outcome === 'pending') {
+      if (
+        (run.isTestCommand && lastCodeEditStep >= 0 && run.launchStepIdx >= lastCodeEditStep) ||
+        (run.isUiVerifyCommand && lastUiEditStep >= 0 && run.launchStepIdx >= lastUiEditStep)
+      ) {
+        hasPendingTestTask = true;
+      }
+    }
+  }
+
+  // Do not block intermediate turns waiting on user answers, in-flight subagents, or pending background tests
   const maxEditStep = Math.max(lastCodeEditStep, lastUiEditStep);
   const awaitingInFlightSubagent =
     lastSubagentSpawnStep > maxEditStep &&
     (pendingSubagentIds.size > 0 || lastSubagentReplyStep < lastSubagentSpawnStep);
-  if (lastAskQuestionStep > maxEditStep || awaitingInFlightSubagent) {
+  if (lastAskQuestionStep > maxEditStep || awaitingInFlightSubagent || hasPendingTestTask) {
+    const skippedReason = hasPendingTestTask
+      ? 'awaiting_task_wakeup'
+      : awaitingInFlightSubagent
+        ? 'awaiting_subagent_wakeup'
+        : 'awaiting_subagent_or_user';
     return {
       ...baseResult,
       turnStartMs,
       usedShellOrSubagentInTurn,
+      hasProductionChanges: prodCodeFilesSet.size > 0 || uiFilesSet.size > 0,
       allowTestEdits,
       editedCodeFullPaths: [...codeFullPathsSet],
-      skippedReason: awaitingInFlightSubagent ? 'awaiting_subagent_wakeup' : 'awaiting_subagent_or_user'
+      resolvedCommandRuns,
+      skippedReason
     };
   }
 
@@ -727,26 +1027,18 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
   const missingUiVerification = lastUiEditStep >= 0 && lastPassingUiVerifyStep < lastUiEditStep;
   const ok = !missingCodeVerification && !missingUiVerification && !testIntegrityViolation;
 
-  const reasons = [];
-  if (testIntegrityViolation) {
-    reasons.push(
-      `manomissione non autorizzata di asserzioni preesistenti o faux-test nei test ([${tamperedTestDetails.slice(0, 3).join('; ')}]) durante una modifica applicativa (ripristina il test con git checkout o applica Stop-on-Test-Conflict chiedendo consenso all'utente)`
-    );
-  }
-  if (missingCodeVerification) {
-    reasons.push(
-      `modifiche codice/config ([${[...codeFilesSet].slice(0, 4).join(', ')}]) successive o prive di esecuzione test/validazione`
-    );
-  }
-  if (missingUiVerification) {
-    reasons.push(
-      `modifiche UI ([${[...uiFilesSet].slice(0, 4).join(', ')}]) prive di verifica sonda geometrica o ui-smoke-runner`
-    );
-  }
-
+  const editedCodeFiles = [...codeFilesSet];
+  const editedUiFiles = [...uiFilesSet];
   const reasonIt = ok
     ? ''
-    : `[DELIVERY-GATE] Rilevate ${reasons.join(' e ')}. Esegui la suite di test (es. npm test / validate), ripristina i test manomessi e/o esegui la sonda geometrica UI dopo l'ultimo edit_file prima di consegnare la risposta finale.`;
+    : buildDeliveryGateReasonIt({
+        testIntegrityViolation,
+        tamperedTestDetails,
+        missingCodeVerification,
+        editedCodeFiles,
+        missingUiVerification,
+        editedUiFiles
+      });
 
   return {
     ok,
@@ -758,15 +1050,53 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
     lastUiEditStep,
     lastPassingTestStep,
     lastPassingUiVerifyStep,
-    editedCodeFiles: [...codeFilesSet],
+    editedCodeFiles,
     editedCodeFullPaths: [...codeFullPathsSet],
-    editedUiFiles: [...uiFilesSet],
+    editedUiFiles,
     tamperedTestDetails,
     turnStartMs,
     usedShellOrSubagentInTurn,
+    hasProductionChanges,
     allowTestEdits,
+    resolvedCommandRuns,
     reasonIt
   };
+}
+
+/**
+ * Composes the localized Stage-1 delivery gate reminder from all active violation flags.
+ * @param {{
+ *   testIntegrityViolation?: boolean,
+ *   tamperedTestDetails?: string[],
+ *   missingCodeVerification?: boolean,
+ *   editedCodeFiles?: string[],
+ *   missingUiVerification?: boolean,
+ *   editedUiFiles?: string[]
+ * }} state
+ * @returns {string}
+ */
+export function buildDeliveryGateReasonIt(state = {}) {
+  const reasons = [];
+  if (state.testIntegrityViolation) {
+    const details = Array.isArray(state.tamperedTestDetails) ? state.tamperedTestDetails : [];
+    reasons.push(
+      `manomissione non autorizzata di asserzioni preesistenti o faux-test nei test ([${details.slice(0, 3).join('; ')}]) durante una modifica applicativa (ripristina il test con git checkout o applica Stop-on-Test-Conflict chiedendo consenso all'utente)`
+    );
+  }
+  if (state.missingCodeVerification) {
+    const codeFiles = Array.isArray(state.editedCodeFiles) ? state.editedCodeFiles : [];
+    reasons.push(
+      `modifiche codice/config ([${codeFiles.slice(0, 4).join(', ')}]) successive o prive di esecuzione test/validazione`
+    );
+  }
+  if (state.missingUiVerification) {
+    const uiFiles = Array.isArray(state.editedUiFiles) ? state.editedUiFiles : [];
+    reasons.push(
+      `modifiche UI ([${uiFiles.slice(0, 4).join(', ')}]) prive di verifica sonda geometrica o ui-smoke-runner`
+    );
+  }
+  if (reasons.length === 0) return '';
+  return `[DELIVERY-GATE] Rilevate ${reasons.join(' e ')}. Esegui la suite di test (es. npm test / validate), ripristina i test manomessi e/o esegui la sonda geometrica UI dopo l'ultimo edit_file prima di consegnare la risposta finale.`;
 }
 
 /**

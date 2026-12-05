@@ -17,7 +17,11 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { verifyTranscriptDeliveryGate } from '../core/review-guard-engine.mjs';
+import {
+  analyzeGitDiffForReview,
+  buildDeliveryGateReasonIt,
+  verifyTranscriptDeliveryGate
+} from '../core/review-guard-engine.mjs';
 import { collectScopedTurnGitDiff, collectWorkspaceGitDiff, findGitRepoRoot } from './diff-triage.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -182,16 +186,28 @@ async function runCliCheck(argv) {
   const verdict = verifyTranscriptDeliveryGate(steps, { diffText, allowTestEdits });
 
   let antiRicettoni = null;
+  let behavioralRetry = null;
   const engine = await loadAntiRicettoniEngineIfEnabled();
-  if (engine && diffText) {
-    antiRicettoni = engine.analyzeGitDiffForAntiRicettoni(diffText, {
-      repoRoot: repoPath,
-      allowTestEdits: verdict.allowTestEdits,
-      userPromptText: extractLastUserPromptText(steps)
-    });
+  const userPromptText = extractLastUserPromptText(steps);
+  if (engine) {
+    if (diffText) {
+      antiRicettoni = engine.analyzeGitDiffForAntiRicettoni(diffText, {
+        repoRoot: repoPath,
+        allowTestEdits: verdict.allowTestEdits,
+        userPromptText
+      });
+    }
+    if (typeof engine.analyzeTranscriptRetryLoops === 'function') {
+      behavioralRetry = engine.analyzeTranscriptRetryLoops(steps, {
+        resolvedRuns: verdict.resolvedCommandRuns,
+        repoRoot: repoPath,
+        allowTestEdits: verdict.allowTestEdits,
+        userPromptText
+      });
+    }
   }
 
-  const combined = { ...verdict, antiRicettoni };
+  const combined = { ...verdict, antiRicettoni, behavioralRetry };
   if (jsonOutput) {
     console.log(JSON.stringify(combined, null, 2));
   } else {
@@ -203,6 +219,9 @@ async function runCliCheck(argv) {
     console.log(`Test Integrity         : ${verdict.testIntegrityViolation ? 'BLOCK' : 'PASS'}`);
     if (antiRicettoni) {
       console.log(`Anti-Ricettoni Status  : ${antiRicettoni.status} (smells=${antiRicettoni.smellCount}, mathLines=${antiRicettoni.algebraicMutationLines})`);
+    }
+    if (behavioralRetry) {
+      console.log(`Behavioral Convergence : ${behavioralRetry.requiresBehavioralAudit ? 'AUDIT_REQUIRED' : 'PASS'} (maxWindowCycles=${behavioralRetry.maxWindowCycles}, numTweaks=${behavioralRetry.numericTweakRetries}, clamps=${behavioralRetry.clampOrGateAddedRetries})`);
     }
     if (!verdict.ok) {
       console.log(`Reason                 : ${verdict.reasonIt}`);
@@ -249,28 +268,44 @@ async function runStopHook() {
   }
 
   const steps = parseTranscriptSteps(transcriptPath);
-  const initialPass = verifyTranscriptDeliveryGate(steps);
-  if (initialPass.skippedReason) {
+  const verdict = verifyTranscriptDeliveryGate(steps);
+  if (verdict.skippedReason) {
     process.stdout.write('{}\n');
     process.exit(0);
   }
 
-  const repoRoot = resolveEffectiveRepoRoot(payload, initialPass.editedCodeFullPaths);
+  const repoRoot = resolveEffectiveRepoRoot(payload, verdict.editedCodeFullPaths);
   const scopedDiff = repoRoot
     ? collectScopedTurnGitDiff(repoRoot, {
-        candidatePaths: initialPass.editedCodeFullPaths,
-        turnStartMs: initialPass.turnStartMs,
-        includeRecentModified: initialPass.usedShellOrSubagentInTurn
+        candidatePaths: verdict.editedCodeFullPaths,
+        turnStartMs: verdict.turnStartMs,
+        includeRecentModified: verdict.usedShellOrSubagentInTurn
       })
     : '';
 
-  const verdict = scopedDiff
-    ? verifyTranscriptDeliveryGate(steps, { diffText: scopedDiff })
-    : initialPass;
-
-  if (verdict.skippedReason) {
-    process.stdout.write('{}\n');
-    process.exit(0);
+  if (scopedDiff) {
+    const diffReport = analyzeGitDiffForReview(scopedDiff, { allowTestEdits: verdict.allowTestEdits });
+    const hasDiffProdChanges = diffReport.files.some((f) => f.domain === 'code' || f.domain === 'ui');
+    const mergedTamper = new Set(verdict.tamperedTestDetails || []);
+    for (const faux of diffReport.fauxTestAlerts) {
+      mergedTamper.add(`${faux.file}:${faux.line} (${faux.type})`);
+    }
+    if (!verdict.allowTestEdits) {
+      for (const tamper of diffReport.testTamperAlerts) {
+        if (
+          tamper.severity === 'HIGH' ||
+          (tamper.severity === 'MEDIUM' && (verdict.hasProductionChanges || hasDiffProdChanges))
+        ) {
+          mergedTamper.add(`${tamper.file} (-${tamper.removedAssertions}/+${tamper.addedAssertions} assertions)`);
+        }
+      }
+    }
+    if (mergedTamper.size > (verdict.tamperedTestDetails?.length || 0)) {
+      verdict.tamperedTestDetails = [...mergedTamper];
+      verdict.testIntegrityViolation = true;
+      verdict.ok = false;
+      verdict.reasonIt = buildDeliveryGateReasonIt(verdict);
+    }
   }
 
   const analyticsDir = getAnalyticsDir();
@@ -295,25 +330,45 @@ async function runStopHook() {
   let activeStage = null;
   let activeReasonIt = '';
   let diffHash8 = '00000000';
+  let behavioralHash8 = '00000000';
 
   // Stage 1: Tests, UI Probe, and Test Assertion Integrity take precedence
   if (!verdict.ok) {
     activeStage = 'STAGE_1_VERIFY';
     activeReasonIt = verdict.reasonIt;
-  } else if (scopedDiff && verdict.lastCodeEditStep >= 0 && !isSessionPredatingAgentInstall(steps)) {
-    // Stage 2: 0-token Algebraic Anti-Ricettoni Diff Scan & Selective Blind Subagent Escalation
+  } else if (
+    (verdict.lastCodeEditStep >= 0 || verdict.usedShellOrSubagentInTurn) &&
+    !isSessionPredatingAgentInstall(steps)
+  ) {
+    // Stage 2: 0-token Algebraic Diff Scan + Behavioral Retry-Loop Convergence -> Selective Blind Subagent
     const engine = await loadAntiRicettoniEngineIfEnabled();
     if (engine) {
-      const arReport = engine.analyzeGitDiffForAntiRicettoni(scopedDiff, {
-        repoRoot,
-        allowTestEdits: verdict.allowTestEdits,
-        userPromptText: extractLastUserPromptText(steps)
-      });
-      diffHash8 = arReport.diffHash8;
+      const userPromptText = extractLastUserPromptText(steps);
+      const arReport = scopedDiff
+        ? engine.analyzeGitDiffForAntiRicettoni(scopedDiff, {
+            repoRoot,
+            allowTestEdits: verdict.allowTestEdits,
+            userPromptText
+          })
+        : null;
+      const retryReport =
+        typeof engine.analyzeTranscriptRetryLoops === 'function'
+          ? engine.analyzeTranscriptRetryLoops(steps, {
+              resolvedRuns: verdict.resolvedCommandRuns,
+              repoRoot,
+              allowTestEdits: verdict.allowTestEdits,
+              userPromptText
+            })
+          : null;
 
-      if (arReport.requiresSubagentAudit) {
+      diffHash8 = arReport?.diffHash8 || '00000000';
+      behavioralHash8 = retryReport?.behavioralHash8 || '00000000';
+
+      const requiresAudit = Boolean(arReport?.requiresSubagentAudit || retryReport?.requiresBehavioralAudit);
+      if (requiresAudit) {
         const auditCheck = engine.verifyAntiRicettoniTranscriptAudit(steps, verdict.lastCodeEditStep, {
-          brainDir
+          brainDir,
+          requiredMode: 'POST-EDIT'
         });
         if (auditCheck.pending) {
           process.stdout.write('{}\n');
@@ -321,14 +376,21 @@ async function runStopHook() {
         }
         if (!auditCheck.invoked || !auditCheck.verdict) {
           activeStage = 'STAGE_2_ANTI_RICETTONI';
-          const smellSummary =
-            arReport.smells.length > 0
-              ? arReport.smells
-                  .slice(0, 3)
-                  .map((s) => `${s.family} in ${s.file}:${s.line}`)
-                  .join('; ')
-              : `${arReport.algebraicMutationLines} righe algebriche mutate in ${arReport.strictFilesTouched.join(', ')}`;
-          activeReasonIt = `[ANTI-RICETTONI POST-EDIT] Rilevate modifiche algebriche o segnali euristici nel diff del turno (${smellSummary}). Invoca ora in sola lettura il subagent \`anti-ricettoni\` (\`ANTI_RICETTONI_MODE: POST-EDIT\`) passandogli solo il requisito utente e l'output di \`anti-ricettoni-diff.mjs --code-only\` (senza giustificazioni discorsive) prima di concludere.`;
+          const parts = [];
+          if (arReport?.requiresSubagentAudit) {
+            const smellSummary =
+              arReport.smells.length > 0
+                ? arReport.smells
+                    .slice(0, 3)
+                    .map((s) => `${s.family} in ${s.file}:${s.line}`)
+                    .join('; ')
+                : `${arReport.algebraicMutationLines} righe algebriche mutate in ${arReport.strictFilesTouched.join(', ')}`;
+            parts.push(`diff: ${smellSummary}`);
+          }
+          if (retryReport?.requiresBehavioralAudit) {
+            parts.push(`convergenza tentativi: ${retryReport.retryDigestJson}`);
+          }
+          activeReasonIt = `[ANTI-RICETTONI POST-EDIT] Rilevati segnali strutturali o di convergenza nel turno (${parts.join(' | ')}). Invoca ora in sola lettura il subagent \`anti-ricettoni\` (\`ANTI_RICETTONI_MODE: POST-EDIT\`) passandogli solo il requisito utente e l'output di \`anti-ricettoni-diff.mjs --code-only --transcript "${transcriptPath}"\` (senza giustificazioni discorsive) prima di concludere.`;
         } else if (auditCheck.verdict === 'BLOCK') {
           activeStage = 'STAGE_3_UNRESOLVED_BLOCK';
           activeReasonIt = `[ANTI-RICETTONI BLOCK] Il subagent \`anti-ricettoni\` ha emesso verdetto \`BLOCK\` sul codice corrente. Rimuovi l'euristica seguendo il Principio di Sottrazione (rieseguendo i test) oppure, se un test preesistente usa una soglia empirica incompatibile, fermati mostrando la tabella \`Stop-on-Test-Conflict\` e chiedi consenso all'utente con \`ask_question\`.`;
@@ -342,7 +404,7 @@ async function runStopHook() {
     process.exit(0);
   }
 
-  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}`;
+  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}:${behavioralHash8}`;
   if (
     prevState.remindedStageKeys.includes(stageKey) ||
     prevState.lastRemindedSignature === stageKey

@@ -858,25 +858,32 @@ function unwrapArgString(raw) {
     try {
       return String(JSON.parse(text));
     } catch {
-      return text.slice(1, -1).replace(/\\n/g, '\n').replace(/\\"/g, '"');
+      return text.slice(1, -1).replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\"/g, '"');
     }
+  }
+  if (text.startsWith('"')) {
+    return text.slice(1).replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\"/g, '"');
   }
   return text;
 }
 
-function parseVerdictFromContent(text) {
-  if (typeof text !== 'string' || !text) return null;
-  const m = text.match(/ANTI_RICETTONI_VERDICT\s*:\s*(PASS|BLOCK)\b/i);
-  return m ? m[1].toUpperCase() : null;
+function parseVerdictRecord(text) {
+  if (typeof text !== 'string' || !text) return { verdict: null, mode: null };
+  const m = text.match(/ANTI_RICETTONI_VERDICT\s*:\s*(PASS|BLOCK)(?:\s*\|\s*MODE\s*:\s*(PRE-EDIT|POST-EDIT))?/i);
+  if (!m) return { verdict: null, mode: null };
+  return {
+    verdict: m[1].toUpperCase(),
+    mode: m[2] ? m[2].toUpperCase() : null
+  };
 }
 
 /**
  * Non-spoofable 3-step verification of the `anti-ricettoni` subagent verdict in `transcript.jsonl`.
- * Validates: (1) `invoke_subagent` with `anti-ricettoni` at step > minStepIdx,
+ * Validates: (1) `invoke_subagent` with `anti-ricettoni` at step > max(minStepIdx, lastUserStepIdx),
  * (2) `spawnedConversationId` returned by the host, and (3) incoming `SYSTEM_MESSAGE` from `sender=<uuid>`.
  * @param {Array<Record<string, any>>} steps
  * @param {number} minStepIdx
- * @param {{ brainDir?: string }} [options]
+ * @param {{ brainDir?: string, requiredMode?: 'PRE-EDIT' | 'POST-EDIT' }} [options]
  * @returns {{ invoked: boolean, pending: boolean, verdict: 'PASS' | 'BLOCK' | null, subagentId: string | null }}
  */
 export function verifyAntiRicettoniTranscriptAudit(steps, minStepIdx = -1, options = {}) {
@@ -884,14 +891,37 @@ export function verifyAntiRicettoniTranscriptAudit(steps, minStepIdx = -1, optio
   if (!Array.isArray(steps) || steps.length === 0) return result;
 
   const sorted = [...steps].sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
+  let lastUserStepIdx = -1;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const s = sorted[i];
+    if (s.type === 'USER_INPUT' || s.source === 'USER_EXPLICIT' || s.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+      lastUserStepIdx = typeof s.step_index === 'number' ? s.step_index : i;
+      break;
+    }
+  }
+  const effectiveMinStep = Math.max(minStepIdx, lastUserStepIdx);
   const spawnedIds = new Map();
+  const seenUuids = new Set();
 
   for (let i = 0; i < sorted.length; i++) {
     const st = sorted[i];
     const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
-    if (stepIdx <= minStepIdx) continue;
+    if (stepIdx <= effectiveMinStep) continue;
+    const toolCalls = Array.isArray(st.tool_calls) ? st.tool_calls : [];
+    if (toolCalls.length === 0) continue;
 
-    for (const tc of st.tool_calls || []) {
+    const resultSteps = [];
+    for (let j = i + 1; j < sorted.length; j++) {
+      const cand = sorted[j];
+      if (cand.type === 'SYSTEM_MESSAGE' || cand.source === 'SYSTEM' || cand.source === 'SYSTEM_SDK') continue;
+      if (cand.type === 'PLANNER_RESPONSE' || cand.type === 'USER_INPUT' || Array.isArray(cand.tool_calls)) break;
+      if (cand.type === 'GENERIC' || cand.status !== undefined || typeof cand.content === 'string') {
+        resultSteps.push(cand);
+      }
+    }
+
+    for (let k = 0; k < toolCalls.length; k++) {
+      const tc = toolCalls[k];
       if (tc?.name !== 'invoke_subagent') continue;
       const args = tc.args || {};
       const targetAgent = unwrapArgString(
@@ -902,15 +932,25 @@ export function verifyAntiRicettoniTranscriptAudit(steps, minStepIdx = -1, optio
       if (targetAgent !== 'anti-ricettoni') continue;
 
       result.invoked = true;
-      for (let look = i + 1; look <= Math.min(sorted.length - 1, i + 4); look++) {
-        const cText = typeof sorted[look]?.content === 'string' ? sorted[look].content : '';
-        const idMatch = cText.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
-        if (idMatch) {
-          const uuid = idMatch[1].toLowerCase();
-          spawnedIds.set(uuid, stepIdx);
-          result.subagentId = uuid;
-          break;
+      let matchedUuid = null;
+      const posContent = typeof resultSteps[k]?.content === 'string' ? resultSteps[k].content : '';
+      const posMatch = posContent.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+      if (posMatch && !seenUuids.has(posMatch[1].toLowerCase())) {
+        matchedUuid = posMatch[1].toLowerCase();
+      } else {
+        for (let look = i + 1; look <= Math.min(sorted.length - 1, i + 4); look++) {
+          const cText = typeof sorted[look]?.content === 'string' ? sorted[look].content : '';
+          const idMatch = cText.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i);
+          if (idMatch && !seenUuids.has(idMatch[1].toLowerCase())) {
+            matchedUuid = idMatch[1].toLowerCase();
+            break;
+          }
         }
+      }
+      if (matchedUuid) {
+        seenUuids.add(matchedUuid);
+        spawnedIds.set(matchedUuid, stepIdx);
+        result.subagentId = matchedUuid;
       }
     }
   }
@@ -921,7 +961,7 @@ export function verifyAntiRicettoniTranscriptAudit(steps, minStepIdx = -1, optio
 
   for (const st of sorted) {
     const stepIdx = typeof st.step_index === 'number' ? st.step_index : 0;
-    if (stepIdx <= minStepIdx) continue;
+    if (stepIdx <= effectiveMinStep) continue;
     if (st.type !== 'SYSTEM_MESSAGE' && st.source !== 'SYSTEM' && st.source !== 'SYSTEM_SDK') {
       continue;
     }
@@ -931,24 +971,27 @@ export function verifyAntiRicettoniTranscriptAudit(steps, minStepIdx = -1, optio
     const senderUuid = senderMatch[1].toLowerCase();
     if (!spawnedIds.has(senderUuid)) continue;
 
-    let verdict = parseVerdictFromContent(content);
-    if (!verdict && options.brainDir && Array.isArray(st.truncated_fields) && st.truncated_fields.includes('content')) {
+    let record = parseVerdictRecord(content);
+    if (!record.verdict && options.brainDir && Array.isArray(st.truncated_fields) && st.truncated_fields.includes('content')) {
       const childTranscript = join(options.brainDir, senderUuid, '.system_generated', 'logs', 'transcript.jsonl');
       if (existsSync(childTranscript)) {
         try {
           const childRaw = readFileSync(childTranscript, 'utf-8');
-          verdict = parseVerdictFromContent(childRaw);
+          record = parseVerdictRecord(childRaw);
         } catch {
           // Ignore unreadable child transcript
         }
       }
     }
     spawnedIds.delete(senderUuid);
+    if (options.requiredMode && record.mode && record.mode !== options.requiredMode) {
+      continue;
+    }
     result.subagentId = senderUuid;
-    result.verdict = verdict || 'PASS';
+    result.verdict = record.verdict || null;
   }
 
-  result.pending = spawnedIds.size > 0 && result.verdict === null;
+  result.pending = spawnedIds.size > 0;
   return result;
 }
 
@@ -969,4 +1012,596 @@ export function shouldInjectPreEditFirstPrinciplesGate(promptText) {
   if (OPS_OR_CONFIRM_RX.test(clean)) return false;
   if (READONLY_PROMPT_RX.test(clean)) return false;
   return PHYSICS_OR_ALGO_INTENT_RX.test(clean);
+}
+
+const STANDALONE_TEST_CMD_RX =
+  /\b(?:npm(?:\.cmd)?\s+test|npm(?:\.cmd)?\s+run\s+(?:test|validate)|pnpm\s+test|yarn\s+test|dotnet\s+test|(?:(?:\.\/)?gradlew(?:\.bat)?|gradle)\s+(?:[:a-zA-Z0-9_-]*test[a-zA-Z0-9_-]*|check)|(?:(?:\.\/)?mvnw(?:\.cmd)?|mvn)\s+(?:test|verify)|node\s+[^\r\n]*?(?:--test|validate\.mjs|run-all-tests\.mjs|session-miner\.mjs\s+[^\r\n]*?--verify-and-sync)|pytest|vitest|jest|playwright\s+test|flutter\s+test|dart\s+test|cargo\s+test|go\s+test|swift\s+test)\b/i;
+
+const COMPILE_OR_BUILD_FAIL_RX =
+  /\berror\s+(?:CS|TS)\d{4}\b|\bSyntaxError\b|\bCannot find module\b|\bBuild FAILED\b|\bCompileError\b|\bERR_MODULE_NOT_FOUND\b/i;
+
+const TEST_ASSERT_FAIL_HINT_RX =
+  /\bFailed!\s+-\s+Failed:\s+[1-9]\d*|\bAssertionError\b|\bnot ok\s+\d+\b|\bAssert\.[A-Za-z]+\b/i;
+
+const ASSERTION_TOKEN_SIMPLE_RX =
+  /^\s*(?:await\s+|return\s+)?(?:[Aa]ssert\.[a-zA-Z_]+|expect\s*\(|[a-zA-Z0-9_$.]+\.(?:should\.[a-zA-Z_]+|Should\s*\(\)\.[a-zA-Z_]+)|assert_[a-z_]+|assert(?:Equals|NotEquals|True|False|Null|NotNull|Same|Throws|All|That)\b|pytest\.raises\s*\(|assert\s+(?!from\b|import\b))/;
+
+function normalizeTranscriptRelPath(rawPath, repoRoot) {
+  let norm = unwrapArgString(String(rawPath || ''))
+    .replace(/\\+/g, '/')
+    .replace(/\/+/g, '/')
+    .trim();
+  if (!norm) return '';
+  if (/\/\.gemini\/antigravity\/brain\/|\/scratch\/|(?:^|\/)(?:MEMORY|WORKLOG|DESIDERATA|NOTES)\.md$/i.test(norm)) {
+    return '';
+  }
+  if (repoRoot) {
+    const rootNorm = resolve(repoRoot).replace(/\\+/g, '/').replace(/\/+$/, '');
+    if (norm.toLowerCase().startsWith(rootNorm.toLowerCase() + '/')) {
+      norm = norm.slice(rootNorm.length + 1);
+    }
+  }
+  return norm.replace(/^[a-zA-Z]:\//, '').replace(/^\.\//, '');
+}
+
+function parseEditArrayItems(rawVal, targetKey, replacementKey) {
+  if (Array.isArray(rawVal)) {
+    return rawVal
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        target: String(item[targetKey] ?? ''),
+        replacement: String(item[replacementKey] ?? '')
+      }))
+      .filter((op) => op.target.length > 0 || op.replacement.length > 0);
+  }
+  if (typeof rawVal !== 'string' || !rawVal.trim()) return [];
+  const unwrapped = unwrapArgString(rawVal);
+  try {
+    const parsed = JSON.parse(unwrapped);
+    if (Array.isArray(parsed)) return parseEditArrayItems(parsed, targetKey, replacementKey);
+  } catch {
+    // Fallback for truncated JSON strings
+  }
+  const ops = [];
+  const pairRx = new RegExp(
+    `"${targetKey}"\\s*:\\s*"((?:\\\\.|[^"])*)"[\\s\\S]*?"${replacementKey}"\\s*:\\s*"((?:\\\\.|[^"])*)`,
+    'g'
+  );
+  let match;
+  while ((match = pairRx.exec(unwrapped)) !== null) {
+    ops.push({
+      target: unwrapArgString(`"${match[1]}"`),
+      replacement: unwrapArgString(`"${match[2]}"`)
+    });
+  }
+  return ops;
+}
+
+function extractStandaloneEditHunks(toolCall) {
+  const name = String(toolCall?.name || '').trim();
+  if (
+    name !== 'edit_file' &&
+    name !== 'write_file' &&
+    name !== 'replace_file_content' &&
+    name !== 'multi_replace_file_content'
+  ) {
+    return null;
+  }
+  const args = toolCall?.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  const hunks = [];
+  if (args.Edits !== undefined) {
+    hunks.push(...parseEditArrayItems(args.Edits, 'Target', 'Replacement'));
+  }
+  if (args.ReplacementChunks !== undefined) {
+    hunks.push(...parseEditArrayItems(args.ReplacementChunks, 'TargetContent', 'ReplacementContent'));
+  }
+  const singleTarget = unwrapArgString(args.Target ?? args.TargetContent ?? '');
+  const singleReplacement = unwrapArgString(args.Replacement ?? args.ReplacementContent ?? args.Content ?? '');
+  if (hunks.length === 0 && (singleTarget.length > 0 || singleReplacement.length > 0)) {
+    hunks.push({ target: singleTarget, replacement: singleReplacement });
+  }
+  return { name, rawPath: args.Path || args.TargetFile || '', hunks };
+}
+
+function buildHeadTail(text, halfLen = 600) {
+  if (typeof text !== 'string' || !text) return '';
+  if (text.length <= halfLen * 2) return text;
+  return `${text.slice(0, halfLen)}\n...\n${text.slice(-halfLen)}`;
+}
+
+function isSysStep(step) {
+  return Boolean(step && (step.type === 'SYSTEM_MESSAGE' || step.source === 'SYSTEM' || step.source === 'SYSTEM_SDK'));
+}
+
+function isStandaloneFailedOutput(resStatus, text) {
+  if (resStatus === 'ERROR') return true;
+  if (typeof text !== 'string' || !text) return false;
+  const headerMatch = text.match(/(?:^|\r?\n)Command exited with code\s+(-?\d+)\b/i);
+  if (headerMatch) {
+    return Number(headerMatch[1]) !== 0;
+  }
+  if (/exit(?:ed with)? code[:\s]+(-?[1-9]\d*)/i.test(text)) return true;
+  if (TEST_ASSERT_FAIL_HINT_RX.test(text)) return true;
+  return false;
+}
+
+function isStandaloneTerminalTaskMsg(content) {
+  if (typeof content !== 'string' || !content) return false;
+  if (/\bstill running\b/i.test(content) && !/(?:finished with result|Command exited with code)/i.test(content)) {
+    return false;
+  }
+  return /(?:finished with result|Command exited with code|exited with code|terminated|failed with error)/i.test(content);
+}
+
+function resolveStandaloneTestOutcomes(turnSteps) {
+  const taskCompletions = new Map();
+  for (let i = 0; i < turnSteps.length; i++) {
+    const st = turnSteps[i];
+    if (!isSysStep(st)) continue;
+    const content = typeof st.content === 'string' ? st.content : '';
+    const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
+    const idMatch =
+      content.match(/sender=[^/\s]+\/task-(\d+)\b/i) ||
+      content.match(/Task id\s+"[^"]*?task-(\d+)"/i);
+    if (idMatch) {
+      const list = taskCompletions.get(idMatch[1]) || [];
+      list.push({ stepIdx, content });
+      taskCompletions.set(idMatch[1], list);
+    }
+  }
+
+  const runs = [];
+  for (let i = 0; i < turnSteps.length; i++) {
+    const step = turnSteps[i];
+    const toolCalls = Array.isArray(step?.tool_calls) ? step.tool_calls : [];
+    if (toolCalls.length === 0) continue;
+
+    const launchStepIdx = typeof step.step_index === 'number' ? step.step_index : i;
+    const resultSteps = [];
+    for (let j = i + 1; j < turnSteps.length; j++) {
+      const cand = turnSteps[j];
+      if (isSysStep(cand)) continue;
+      if (cand?.type === 'PLANNER_RESPONSE' || cand?.type === 'USER_INPUT' || cand?.source === 'USER_EXPLICIT' || Array.isArray(cand?.tool_calls)) {
+        break;
+      }
+      if (cand?.type === 'GENERIC' || cand?.status !== undefined || typeof cand?.content === 'string') {
+        resultSteps.push({ step: cand, fallbackIdx: j });
+      }
+    }
+
+    const usedResultIndices = new Set();
+    for (let k = 0; k < toolCalls.length; k++) {
+      const tc = toolCalls[k];
+      if (tc?.name !== 'run_command') continue;
+      const cmd = unwrapArgString(tc.args?.CommandLine || '');
+      if (!STANDALONE_TEST_CMD_RX.test(cmd)) continue;
+
+      let resEntry = null;
+      if (resultSteps[k] && !usedResultIndices.has(k)) {
+        resEntry = resultSteps[k];
+        usedResultIndices.add(k);
+      } else if (resultSteps.length > 0) {
+        const fbIdx = resultSteps.findIndex(
+          (cand, idx) =>
+            !usedResultIndices.has(idx) &&
+            typeof cand?.step?.content === 'string' &&
+            /(?:Command exited with code|background task with task id|Command output:|Failed!|AssertionError)/i.test(
+              cand.step.content
+            )
+        );
+        if (fbIdx !== -1) {
+          resEntry = resultSteps[fbIdx];
+          usedResultIndices.add(fbIdx);
+        }
+      }
+
+      if (!resEntry) {
+        runs.push({ isTestCommand: true, launchStepIdx, resolvedStepIdx: launchStepIdx, outcome: 'pass', outputSnippet: '' });
+        continue;
+      }
+      const resContent = typeof resEntry.step.content === 'string' ? resEntry.step.content : '';
+      const bgMatch =
+        resContent.match(/background task with task id:\s*[^\s]*?task-(\d+)/i) ||
+        (resEntry.step.status === 'RUNNING' ? resContent.match(/\btask-(\d+)\b/i) : null);
+      if (bgMatch) {
+        const cands = taskCompletions.get(bgMatch[1]) || [];
+        const comp = cands.find((c) => c.stepIdx > launchStepIdx && isStandaloneTerminalTaskMsg(c.content)) || null;
+        if (!comp) {
+          runs.push({ isTestCommand: true, launchStepIdx, resolvedStepIdx: launchStepIdx, outcome: 'pending', outputSnippet: '' });
+        } else {
+          const failed = isStandaloneFailedOutput('', comp.content);
+          runs.push({
+            isTestCommand: true,
+            launchStepIdx,
+            resolvedStepIdx: comp.stepIdx,
+            outcome: failed ? 'fail' : 'pass',
+            outputSnippet: buildHeadTail(comp.content)
+          });
+        }
+        continue;
+      }
+      const failed = isStandaloneFailedOutput(resEntry.step.status, resContent);
+      runs.push({
+        isTestCommand: true,
+        launchStepIdx,
+        resolvedStepIdx: typeof resEntry.step.step_index === 'number' ? resEntry.step.step_index : resEntry.fallbackIdx,
+        outcome: failed ? 'fail' : 'pass',
+        outputSnippet: buildHeadTail(resContent)
+      });
+    }
+  }
+  return runs;
+}
+
+function classifyTestFailureKind(outputSnippet) {
+  const text = String(outputSnippet || '');
+  if (COMPILE_OR_BUILD_FAIL_RX.test(text) && !TEST_ASSERT_FAIL_HINT_RX.test(text)) {
+    return 'compile_or_build';
+  }
+  return 'assertion_or_test_fail';
+}
+
+function extractNumericDeltas(cleanTarget, cleanReplacement) {
+  const numRx = /-?\d+(?:\.\d+)?e[+-]?\d+|-?\d+\.\d+|(?:[*\/]|<=|>=|<|>|===?|!==?|\?\s*)\s*(-?\d+)\b(?!\.\d|e[+-]?\d)/gi;
+  const collect = (src) => {
+    const vals = [];
+    let m;
+    while ((m = numRx.exec(src)) !== null) {
+      vals.push(m[1] !== undefined ? m[1] : m[0]);
+    }
+    return vals;
+  };
+  const oldVals = collect(cleanTarget);
+  const newVals = collect(cleanReplacement);
+  if (newVals.length === 0 || newVals.join(',') === oldVals.join(',')) {
+    return { changed: false, deltas: [] };
+  }
+  const deltas = [];
+  const maxLen = Math.max(oldVals.length, newVals.length);
+  for (let idx = 0; idx < maxLen && deltas.length < 3; idx++) {
+    const o = oldVals[idx];
+    const n = newVals[idx];
+    if (o !== n && n !== undefined) {
+      deltas.push(o !== undefined ? `${o}->${n}` : `+${n}`);
+    }
+  }
+  return { changed: true, deltas };
+}
+
+function isPreExistingTestAltered(rawTarget, rawReplacement) {
+  const tgtLines = String(rawTarget || '').split(/\r?\n/);
+  const repLines = String(rawReplacement || '').split(/\r?\n/);
+  const oldAsserts = tgtLines.filter((l) => ASSERTION_TOKEN_SIMPLE_RX.test(l)).map((l) => l.trim());
+  const newAsserts = repLines.filter((l) => ASSERTION_TOKEN_SIMPLE_RX.test(l)).map((l) => l.trim());
+  if (oldAsserts.length > 0) {
+    const pool = [...newAsserts];
+    for (const oa of oldAsserts) {
+      const idx = pool.indexOf(oa);
+      if (idx === -1) return true;
+      pool.splice(idx, 1);
+    }
+  }
+  const oldMetrics = tgtLines.map((l) => extractTestToleranceMetric(l)).filter(Boolean);
+  const newMetrics = repLines.map((l) => extractTestToleranceMetric(l)).filter(Boolean);
+  for (const om of oldMetrics) {
+    const matched = newMetrics.find((nm) => nm.kind === om.kind);
+    if (!matched) return true;
+    const loosened =
+      (om.kind === 'range' && (matched.low < om.low || matched.high > om.high)) ||
+      (om.kind === 'precision_digits' && matched.digits < om.digits) ||
+      (om.kind === 'tolerance' && matched.tol > om.tol) ||
+      (om.kind === 'warmup_step' && matched.step > om.step);
+    if (loosened) return true;
+  }
+  return false;
+}
+
+function countNonExemptGates(cleanText, rawText) {
+  const cleanLines = String(cleanText || '').split(/\r?\n/);
+  const rawLines = String(rawText || '').split(/\r?\n/);
+  let count = 0;
+  for (let idx = 0; idx < cleanLines.length; idx++) {
+    const ln = cleanLines[idx];
+    if (BOUNDED_GATE_EXPR_RX.test(ln) && !isIntrinsicSafeMathExemption(ln, rawLines[idx] || '')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function evaluateBehavioralTrigger(win) {
+  if (!win || win.windowCycles === 0) return false;
+  const hasStrict = win.strictFiles.size > 0;
+  const hasGeneral = win.generalFiles.size > 0;
+  if (hasStrict) {
+    return (
+      win.windowCycles >= 3 ||
+      (win.windowCycles >= 2 &&
+        (win.clampOrGateAddedRetries >= 1 ||
+          win.numericTweakRetries >= 2 ||
+          win.preExistingTestEditedPostFail >= 1))
+    );
+  }
+  if (hasGeneral) {
+    return (
+      (win.windowCycles >= 3 &&
+        (win.numericTweakRetries >= 2 || win.clampOrGateAddedRetries >= 1 || win.algebraicEditRetries >= 2)) ||
+      (win.windowCycles >= 2 && (win.clampOrGateAddedRetries >= 1 || win.preExistingTestEditedPostFail >= 1))
+    );
+  }
+  if (win.preExistingTestEditedPostFail >= 1 && win.windowCycles >= 2) {
+    return true;
+  }
+  return false;
+}
+
+function windowRankScore(win) {
+  const triggered = evaluateBehavioralTrigger(win) ? 1000 : 0;
+  return (
+    triggered +
+    win.windowCycles * 20 +
+    win.clampOrGateAddedRetries * 10 +
+    win.numericTweakRetries * 5 +
+    win.preExistingTestEditedPostFail * 5
+  );
+}
+
+/**
+ * Analyzes active-turn `test FAIL -> edit -> retest` convergence loops from `transcript.jsonl`
+ * to detect iterative heuristic tuning ("parameter hunting" / ping-pong / post-fail test edits)
+ * even when the final git diff has zero static heuristic smells.
+ *
+ * @param {Array<Record<string, any>>} steps
+ * @param {{
+ *   resolvedRuns?: Array<Record<string, any>>,
+ *   repoRoot?: string,
+ *   config?: ReturnType<typeof loadWorkspaceAntiRicettoniConfig>,
+ *   userPromptText?: string,
+ *   allowTestEdits?: boolean
+ * }} [options]
+ */
+export function analyzeTranscriptRetryLoops(steps, options = {}) {
+  const emptyResult = {
+    requiresBehavioralAudit: false,
+    humanBypass: false,
+    maxWindowCycles: 0,
+    numericTweakRetries: 0,
+    clampOrGateAddedRetries: 0,
+    algebraicEditRetries: 0,
+    preExistingTestEditedPostFail: 0,
+    strictFilesInLoop: [],
+    generalFilesInLoop: [],
+    retryDigestJson: '',
+    behavioralHash8: '00000000'
+  };
+
+  if (!Array.isArray(steps) || steps.length === 0) return emptyResult;
+  const sorted = [...steps].sort((a, b) => (a.step_index ?? 0) - (b.step_index ?? 0));
+
+  let lastUserIdx = -1;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const s = sorted[i];
+    if (s.type === 'USER_INPUT' || s.source === 'USER_EXPLICIT' || s.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx === -1) return emptyResult;
+
+  const userPromptText = String(options.userPromptText ?? sorted[lastUserIdx]?.content ?? '');
+  const humanBypass = HUMAN_BYPASS_RX.test(userPromptText);
+  const allowTestEdits = Boolean(options.allowTestEdits) || USER_TEST_REALIGN_RX.test(userPromptText);
+  if (humanBypass) {
+    return { ...emptyResult, humanBypass: true };
+  }
+
+  const config = options.config || loadWorkspaceAntiRicettoniConfig(options.repoRoot);
+  const turnSteps = sorted.slice(lastUserIdx + 1);
+  if (turnSteps.length === 0) return emptyResult;
+
+  const events = [];
+  for (let i = 0; i < turnSteps.length; i++) {
+    const st = turnSteps[i];
+    const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
+    for (const tc of st.tool_calls || []) {
+      const ext = extractStandaloneEditHunks(tc);
+      if (!ext || ext.hunks.length === 0) continue;
+      const relPath = normalizeTranscriptRelPath(ext.rawPath, options.repoRoot);
+      if (!relPath) continue;
+      const layer = classifyAntiRicettoniLayer(relPath, config);
+      if (layer === 'exempt' || layer === 'boundary_io_and_config') continue;
+      events.push({
+        kind: 'edit',
+        stepIdx,
+        order: 0,
+        toolName: ext.name,
+        file: relPath,
+        layer,
+        hunks: ext.hunks
+      });
+    }
+  }
+
+  const testRuns = Array.isArray(options.resolvedRuns)
+    ? options.resolvedRuns.filter((r) => r && r.isTestCommand)
+    : resolveStandaloneTestOutcomes(turnSteps);
+
+  for (const run of testRuns) {
+    if (run.outcome === 'pending') continue;
+    events.push({
+      kind: 'test',
+      stepIdx: typeof run.resolvedStepIdx === 'number' ? run.resolvedStepIdx : run.launchStepIdx,
+      order: 1,
+      outcome: run.outcome,
+      failKind: run.outcome === 'fail' ? classifyTestFailureKind(run.outputSnippet) : 'pass'
+    });
+  }
+
+  events.sort((a, b) => a.stepIdx - b.stepIdx || a.order - b.order);
+
+  const createEmptyWindow = () => ({
+    windowCycles: 0,
+    numericTweakRetries: 0,
+    clampOrGateAddedRetries: 0,
+    algebraicEditRetries: 0,
+    preExistingTestEditedPostFail: 0,
+    strictFiles: new Set(),
+    generalFiles: new Set(),
+    testFiles: new Set(),
+    deltas: []
+  });
+
+  let currentWindow = createEmptyWindow();
+  let peakWindow = createEmptyWindow();
+  let activeFailKind = null; // null | 'compile_or_build' | 'assertion_or_test_fail'
+  let reactionEdits = [];
+
+  const updatePeak = (candidate) => {
+    if (windowRankScore(candidate) > windowRankScore(peakWindow)) {
+      peakWindow = candidate;
+    }
+  };
+
+  const closeReaction = () => {
+    if (activeFailKind !== 'assertion_or_test_fail' || reactionEdits.length === 0) {
+      reactionEdits = [];
+      return;
+    }
+    let hasRelevantProd = false;
+    let anyNumeric = false;
+    let anyClamp = false;
+    let anyAlgebraic = false;
+    let anyPreTest = false;
+    const filesInCycle = new Set();
+    const numDeltas = [];
+
+    for (const ed of reactionEdits) {
+      if (ed.layer === 'test') {
+        if (!allowTestEdits) {
+          for (const h of ed.hunks) {
+            if (isPreExistingTestAltered(h.target, h.replacement)) {
+              anyPreTest = true;
+              filesInCycle.add(ed.file);
+              currentWindow.testFiles.add(ed.file);
+            }
+          }
+        }
+        continue;
+      }
+
+      hasRelevantProd = true;
+      filesInCycle.add(ed.file);
+      if (ed.layer === 'strict_first_principles') {
+        currentWindow.strictFiles.add(ed.file);
+      } else {
+        currentWindow.generalFiles.add(ed.file);
+      }
+
+      const isFullWrite = ed.toolName === 'write_file';
+      for (const h of ed.hunks) {
+        const cleanTgt = stripCommentsAndStringsPreservingLines(h.target);
+        const cleanRep = stripCommentsAndStringsPreservingLines(h.replacement);
+        if (!isFullWrite) {
+          const numCheck = extractNumericDeltas(cleanTgt, cleanRep);
+          if (numCheck.changed) {
+            anyNumeric = true;
+            for (const d of numCheck.deltas) {
+              if (numDeltas.length < 3) numDeltas.push(d);
+            }
+          }
+        }
+        const repLines = cleanRep.split(/\r?\n/);
+        const tgtGates = isFullWrite ? 0 : countNonExemptGates(cleanTgt, h.target);
+        const repGates = countNonExemptGates(cleanRep, h.replacement);
+        if (repGates > tgtGates) {
+          anyClamp = true;
+        }
+        if (repLines.some((ln) => hasAlgebraicOperator(ln))) {
+          anyAlgebraic = true;
+        }
+      }
+    }
+
+    if (hasRelevantProd || anyPreTest) {
+      currentWindow.windowCycles += 1;
+      if (anyNumeric) currentWindow.numericTweakRetries += 1;
+      if (anyClamp) currentWindow.clampOrGateAddedRetries += 1;
+      if (anyAlgebraic) currentWindow.algebraicEditRetries += 1;
+      if (anyPreTest) currentWindow.preExistingTestEditedPostFail += 1;
+      currentWindow.deltas.push({
+        c: currentWindow.windowCycles,
+        f: [...filesInCycle].map((f) => f.split('/').pop()).slice(0, 3),
+        n: numDeltas,
+        g: anyClamp,
+        t: anyPreTest
+      });
+    }
+    reactionEdits = [];
+  };
+
+  for (const ev of events) {
+    if (ev.kind === 'edit') {
+      if (activeFailKind !== null) {
+        reactionEdits.push(ev);
+      }
+      continue;
+    }
+
+    // ev.kind === 'test'
+    closeReaction();
+    if (ev.outcome === 'pass') {
+      updatePeak(currentWindow);
+      currentWindow = createEmptyWindow();
+      activeFailKind = null;
+    } else if (ev.failKind === 'compile_or_build') {
+      activeFailKind = 'compile_or_build';
+    } else {
+      activeFailKind = 'assertion_or_test_fail';
+    }
+  }
+  updatePeak(currentWindow);
+
+  const requiresBehavioralAudit = evaluateBehavioralTrigger(peakWindow);
+  const strictFilesInLoop = [...peakWindow.strictFiles];
+  const generalFilesInLoop = [...peakWindow.generalFiles];
+  const testFilesInLoop = [...peakWindow.testFiles];
+
+  let deltasSlice = peakWindow.deltas.slice(-4);
+  let retryDigestJson = JSON.stringify({
+    cycles: peakWindow.windowCycles,
+    files: [...strictFilesInLoop, ...generalFilesInLoop, ...testFilesInLoop].slice(0, 5),
+    numTweaks: peakWindow.numericTweakRetries,
+    gatesAdded: peakWindow.clampOrGateAddedRetries,
+    preExistingTestEdits: peakWindow.preExistingTestEditedPostFail,
+    deltas: deltasSlice
+  });
+  while (retryDigestJson.length > 600 && deltasSlice.length > 0) {
+    deltasSlice = deltasSlice.slice(1);
+    retryDigestJson = JSON.stringify({
+      cycles: peakWindow.windowCycles,
+      files: [...strictFilesInLoop, ...generalFilesInLoop, ...testFilesInLoop].slice(0, 5),
+      numTweaks: peakWindow.numericTweakRetries,
+      gatesAdded: peakWindow.clampOrGateAddedRetries,
+      preExistingTestEdits: peakWindow.preExistingTestEditedPostFail,
+      deltas: deltasSlice
+    });
+  }
+
+  const behavioralHash8 = requiresBehavioralAudit
+    ? createHash('sha256').update(retryDigestJson, 'utf-8').digest('hex').slice(0, 8)
+    : '00000000';
+
+  return {
+    requiresBehavioralAudit,
+    humanBypass: false,
+    maxWindowCycles: peakWindow.windowCycles,
+    numericTweakRetries: peakWindow.numericTweakRetries,
+    clampOrGateAddedRetries: peakWindow.clampOrGateAddedRetries,
+    algebraicEditRetries: peakWindow.algebraicEditRetries,
+    preExistingTestEditedPostFail: peakWindow.preExistingTestEditedPostFail,
+    strictFilesInLoop,
+    generalFilesInLoop,
+    retryDigestJson,
+    behavioralHash8
+  };
 }
