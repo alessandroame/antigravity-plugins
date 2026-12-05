@@ -508,7 +508,7 @@ const DETECTOR_STRUCTURAL_META = Object.freeze({
   },
   CONTEXT_ENTROPY_DRIFT: {
     patternKey: 'process:context-entropy-drift',
-    precondition: 'Active session exceeds 150k context tokens and 20 turns without /compact or subagent offloading',
+    precondition: 'Active context window exceeds 150k tokens across >= 20 turns without /compact or subagent offloading',
     transformation: 'Delegate read-heavy exploration and verification audits to an isolated read-only subagent',
     falsifiableOracle: 'Parent coding sessions stay below 150k peak context tokens or offload exploration to agents/*.md',
     staticallyCheckable: false,

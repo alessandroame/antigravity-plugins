@@ -117,11 +117,11 @@ const DETECTOR_PROPOSAL_TEMPLATES = Object.freeze({
   CONTEXT_ENTROPY_DRIFT: {
     slug: 'context-offload-scout',
     titleIt: 'Delegare ricerche e verifiche pesanti a un Agente esploratore isolato',
-    purposeShortIt: 'spostare le letture esplorative pesanti fuori dalla chat principale superati i 150k token',
+    purposeShortIt: 'spostare le letture esplorative pesanti fuori dalla chat principale quando la finestra di contesto supera 150k token',
     buildPlainProblemIt: (c, wastedMin, wastedTokK) =>
-      `Nelle tue ultime sessioni (successo ${c.occurrences} volte in ${c.distinctSessions} chat sui progetti: ${(c.workspaces || []).join(', ') || 'attivi'}) la conversazione ha superato i 20 messaggi e i 150.000 token accumulando tutte le ricerche di codice nella chat principale: quando la chat diventa così pesante, l'assistente perde precisione e rallenta (circa ${wastedMin} minuti extra e ~${wastedTokK}k token consumati).`,
+      `Nelle tue ultime sessioni (successo ${c.occurrences} volte in ${c.distinctSessions} chat sui progetti: ${(c.workspaces || []).join(', ') || 'attivi'}) la finestra di contesto attiva ha superato 150.000 token in oltre 20 turni accumulando tutte le ricerche di codice nella chat principale: quando il contesto attivo diventa così carico, l'assistente perde precisione e rallenta (circa ${wastedMin} minuti extra e ~${wastedTokK}k token consumati).`,
     operatorLessonIt:
-      'Oltre i 20 messaggi o 150k token la precisione cala e ogni turno ricarica tutto lo storico: delega le letture esplorative a un subagent isolato o usa /compact prima di cambiare sotto-task.'
+      'Quando la finestra di contesto supera 150k token in lunghe sequenze di turni, la precisione cala e ogni turno rilegge tutto lo storico: delega le letture esplorative a un subagent isolato o usa /compact prima di cambiare sotto-task.'
   },
   HUMAN_ROUTER_MICROMANAGEMENT: {
     slug: 'autonomous-verification-runner',

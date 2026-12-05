@@ -18,7 +18,7 @@ Il plugin opera automaticamente su tutte le conversazioni umane senza bisogno di
 A differenza di `pattern-harvester` (che conta sequenze sintattiche di comandi) e `telemetry-analytics` (che misura i consumi grezzi), `mapek` analizza la qualità del dialogo `Umano <-> AI`:
 1. **`PREMATURE_IMPLEMENTATION_LOOP`**: modifiche su `>= 3` file nei primi turni senza piano né file bersaglio espliciti, seguite da ripetute correzioni sugli stessi file -> instradato verso **Procedura `SKILL.md` (`L2b`)**.
 2. **`UNANCHORED_CORRECTION_SPIRAL`**: `>= 3` ritocchi consecutivi sugli stessi file senza eseguire test intermedi -> instradato verso **Controllo Deterministico (`L3`)**.
-3. **`CONTEXT_ENTROPY_DRIFT`**: chat trascinate oltre `150k` token e `20` turni senza compattazione né subagent -> instradato verso **Agente Isolato `agents/*.md` (`L2c`)**.
+3. **`CONTEXT_ENTROPY_DRIFT`**: finestra di contesto cresciuta oltre `150k` token in `>= 20` turni senza compattazione né subagent -> instradato verso **Agente Isolato `agents/*.md` (`L2c`)**.
 4. **`HUMAN_ROUTER_MICROMANAGEMENT`**: `>= 5` micro-comandi brevi consecutivi con cui l'umano fa da passacarte manuale -> instradato verso **Agente Esecutore Isolato (`L2c`)**.
 5. **`MISSING_VERIFICATION_ORACLE`**: sessioni con modifiche a più file sorgente chiuse senza alcun test o validazione -> instradato verso **Controllo di Uscita (`L3`)**.
 

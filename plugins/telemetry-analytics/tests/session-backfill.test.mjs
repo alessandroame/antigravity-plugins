@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   parseTranscriptContent,
   parseSkillAndPluginFromPath,
@@ -311,5 +313,79 @@ describe('Telemetry Analytics v2.0 — Local Brain Session Backfill Core', () =>
     assert.equal(summary.tokens.input, 18000);
     assert.equal(summary.tokens.output, 950);
     assert.equal(summary.tokens.cacheRead, 12000);
+  });
+
+  it('writes promptTokens and lastContextTokens without sessionTokens in eta-injector.mjs', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'eta-injector-test-'));
+    try {
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(analyticsDir, { recursive: true });
+      const transcriptPath = join(tempRoot, 'transcript.jsonl');
+      const convId = 'eta-test-conv';
+
+      const transcriptLines = [
+        JSON.stringify({
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: '2026-11-08T10:00:00.000Z',
+          content: '<USER_REQUEST>primo prompt</USER_REQUEST>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-11-08T10:00:10.000Z',
+          input_tokens: 5000,
+          output_tokens: 400,
+          cache_read_tokens: 10000
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: '2026-11-08T10:01:00.000Z',
+          content: '<USER_REQUEST>secondo prompt</USER_REQUEST>'
+        }),
+        JSON.stringify({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-11-08T10:01:15.000Z',
+          input_tokens: 8000,
+          output_tokens: 600,
+          cache_read_tokens: 18000,
+          tool_calls: [{ name: 'read_file', args: { Path: 'README.md' } }]
+        })
+      ];
+      writeFileSync(transcriptPath, transcriptLines.join('\n') + '\n', 'utf-8');
+
+      const testDir = dirname(fileURLToPath(import.meta.url));
+      const etaInjectorPath = join(testDir, '..', 'scripts', 'eta-injector.mjs');
+      const res = spawnSync(process.execPath, [etaInjectorPath], {
+        input: JSON.stringify({
+          conversationId: convId,
+          transcriptPath,
+          invocationNum: 2
+        }),
+        env: {
+          ...process.env,
+          ANTIGRAVITY_ANALYTICS_DIR: analyticsDir
+        },
+        encoding: 'utf-8'
+      });
+
+      assert.equal(res.status, 0);
+      assert.equal(res.stdout.trim(), '{}');
+
+      const stateFile = join(analyticsDir, `.eta_${convId}.json`);
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf-8'));
+      assert.equal(parsed.promptNumber, 2);
+      assert.deepEqual(parsed.promptTokens, { input: 8000, output: 600, cacheRead: 18000 });
+      assert.equal(parsed.lastContextTokens, 26000);
+      assert.equal(Object.hasOwn(parsed, 'sessionTokens'), false);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -3,7 +3,7 @@
 /**
  * Event-Driven Whole-Task ETA & Per-Prompt Token State Tracker for Antigravity PreInvocation Hook.
  * Updates .eta_<conversationId>.json with active elapsed time (net of ask_question pauses)
- * and per-prompt / cumulative session token counters from transcript.jsonl, while always
+ * and per-prompt / active context token counters from transcript.jsonl, while always
  * outputting {} on stdout to avoid polluting Antigravity tool output boxes.
  */
 
@@ -284,9 +284,6 @@ function inspectActiveWork(transcriptPath, nowMs) {
     let promptInputTokens = 0;
     let promptOutputTokens = 0;
     let promptCacheTokens = 0;
-    let sessionInputTokens = 0;
-    let sessionOutputTokens = 0;
-    let sessionCacheTokens = 0;
     let lastContextTokens = 0;
 
     for (const line of lines) {
@@ -335,9 +332,6 @@ function inspectActiveWork(transcriptPath, nowMs) {
           promptInputTokens += sIn;
           promptOutputTokens += sOut;
           promptCacheTokens += sCache;
-          sessionInputTokens += sIn;
-          sessionOutputTokens += sOut;
-          sessionCacheTokens += sCache;
           if (sIn + sCache > 0) {
             lastContextTokens = sIn + sCache;
           }
@@ -394,9 +388,6 @@ function inspectActiveWork(transcriptPath, nowMs) {
       promptInputTokens,
       promptOutputTokens,
       promptCacheTokens,
-      sessionInputTokens,
-      sessionOutputTokens,
-      sessionCacheTokens,
       lastContextTokens,
       firstReliableEtaSec,
       firstReliableEtaAtActiveSec,
@@ -464,11 +455,6 @@ async function main() {
           input: workState.promptInputTokens,
           output: workState.promptOutputTokens,
           cacheRead: workState.promptCacheTokens
-        },
-        sessionTokens: {
-          input: workState.sessionInputTokens,
-          output: workState.sessionOutputTokens,
-          cacheRead: workState.sessionCacheTokens
         },
         lastContextTokens: workState.lastContextTokens,
         initialEtaSec: workState.firstReliableEtaSec,

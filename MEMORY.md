@@ -67,9 +67,9 @@ Registro distillato per dominio dei vincoli architetturali e delle particolarit�
 
 ## 4. Telemetria Ibrida, Session Backfill & Visibilità Stime ETA (`telemetry-analytics`)
 
-- **Silenzio `PreInvocation` (`eta-injector.mjs`), Footer Token a 4 Valori e Calcolo Contesto**:
+- **Silenzio `PreInvocation` (`eta-injector.mjs`), Footer Token a 3 Valori e Calcolo Contesto**:
   - *Insidia*: Restituire `ephemeralMessage` in `PreInvocation` genera rumore UI; calcolare `Elapsed` da `lastUserInputMs` include le pause utente su `ask_question`; nei `PLANNER_RESPONSE` `input_tokens` esclude la cache.
-  - *Regola*: `eta-injector.mjs` emette `{}\n` sottraendo le pause `ask_question` in `.eta_<id>.json`; `session-backfill.mjs` calcola il picco contesto come `max(input_tokens + cache_read_tokens)` (`promptsBreakdown[]`, schema `v3`). A fine risposta emettere solo `> Prompt #<N>: <in> in / <out> out · Contesto: <ctxPct>% (<ctx>) · Sessione: <sessPct>% (<totSessione>)` (su `1M`).
+  - *Regola*: `eta-injector.mjs` emette `{}\n` sottraendo le pause `ask_question` in `.eta_<id>.json`; `session-backfill.mjs` calcola il picco contesto come `max(input_tokens + cache_read_tokens)` (`promptsBreakdown[]`, schema `v3`). A fine risposta emettere solo `> Prompt #<N>: <in> in / <out> out · Contesto: <ctxPct>% (<ctx>)` (su `1M`).
 - **Classificazione Chat Umane vs Subagent e Supporto `read_file` (`session-backfill.mjs`, `collector.mjs`)**:
   - *Insidia*: I messaggi di ritorno dei subagent inseriscono marker `Skill Attive (Alpha...)` negli step `> 0` della chat padre; inoltre il runtime moderno usa `read_file` (`args.Path`) anziché `view_file`.
   - *Regola*: Determinare `isSubagent` esclusivamente sul primo step (`step 0` / `userPromptsCount === 1`) ed estrarre i path skill sia da `read_file` sia da `view_file`.
