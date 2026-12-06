@@ -14,6 +14,14 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-06 — Eliminazione Oscillazione Crea-Rimuovi-Ricrea in `mapek` (`0208b84`)
+- **Tipo**: Bugfix Motore Riconciliazione & Anti-Rumore ROI (`plugins/mapek/core/mastery-ledger.mjs`, `plugins/mapek/tests/mapek.test.mjs`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-06_mapek-anti-oscillation-reconciliation.md`](./.agents/worklog.d/2026-12-06_mapek-anti-oscillation-reconciliation.md)
+- **Sintesi**:
+  - Aggiunti in [`mastery-ledger.mjs`](./plugins/mapek/core/mastery-ledger.mjs) cooldown di `60` giorni per `status === 'PRUNED'`, ritiro automatico delle proposte obsolete da `existingPending` e soglia minima `minPostAdoptionFrictionSessions: 2` in `evaluatePostAdoptionRoi`; `184/184` test verdi, sync globale OK e coda `mapek-pending-decisions.json` ripulita.
+
+---
+
 ## 2026-12-05 — Separazione `Author != Auditor` (`L2a`/`L2b`/`L2c`/`L3`) & Gate `Stage 2B/2C`
 - **Tipo**: Audit Indipendente `L3`, Hardening `Stop` Hook & Governance Audit (`plugins/engineering-workflow/`, `plugins/laws-of-ux/`, `plugins/engineering-sobriety/`, `plugins/skill-governance/`, `plugins/cognitive-persistence/`)
 - **Dettagli**: [`.agents/worklog.d/2026-12-05_independent-blind-audit-enforcement.md`](./.agents/worklog.d/2026-12-05_independent-blind-audit-enforcement.md)
