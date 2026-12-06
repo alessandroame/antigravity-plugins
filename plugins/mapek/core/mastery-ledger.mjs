@@ -42,8 +42,10 @@ export const DEFAULT_LEDGER_CONFIG = Object.freeze({
   masteredThreshold: 0.8,
   frictionThreshold: 0.55,
   rejectCooldownDays: 30,
+  pruneCooldownDays: 60,
   snoozeHours: 24,
   postAdoptionEvalSessions: 10,
+  minPostAdoptionFrictionSessions: 2,
   minRelativeImprovementRatio: 0.2
 });
 
@@ -149,6 +151,7 @@ export function reconcilePendingDecisions(
 ) {
   const cfg = { ...DEFAULT_LEDGER_CONFIG, ...customConfig };
   const rejectCooldownMs = cfg.rejectCooldownDays * 24 * 3600 * 1000;
+  const pruneCooldownMs = cfg.pruneCooldownDays * 24 * 3600 * 1000;
 
   const activePatternKeys = new Set(
     (ledgerEntries || [])
@@ -167,20 +170,34 @@ export function reconcilePendingDecisions(
       .map((e) => e.patternKey)
   );
 
-  const byKey = new Map();
+  const recentlyPrunedKeys = new Set(
+    (ledgerEntries || [])
+      .filter(
+        (e) =>
+          e.status === 'PRUNED' &&
+          Number(e.prunedAtMs || e.decidedAtMs || 0) > 0 &&
+          nowMs - Number(e.prunedAtMs || e.decidedAtMs) < pruneCooldownMs
+      )
+      .map((e) => e.patternKey)
+  );
+
+  // Index existing pending proposals only to preserve decisionId, snooze, and notification timestamps.
+  // Proposals no longer supported by current `newProposals` (e.g., PRUNE after artifact becomes VALIDATED)
+  // are automatically withdrawn instead of lingering in the pending queue.
+  const prevByKey = new Map();
   for (const prev of existingPending || []) {
     if (!prev || !prev.patternKey) continue;
-    if (activePatternKeys.has(prev.patternKey) && prev.targetLevel !== 'PRUNE') continue;
-    if (recentlyRejectedKeys.has(prev.patternKey)) continue;
-    byKey.set(prev.patternKey, { ...prev, status: 'PENDING_APPROVAL', requiresExplicitUserApproval: true });
+    prevByKey.set(prev.patternKey, prev);
   }
 
+  const byKey = new Map();
   for (const prop of newProposals || []) {
     if (!prop || !prop.patternKey) continue;
     if (activePatternKeys.has(prop.patternKey) && prop.targetLevel !== 'PRUNE') continue;
     if (recentlyRejectedKeys.has(prop.patternKey)) continue;
+    if (recentlyPrunedKeys.has(prop.patternKey) && prop.targetLevel !== 'PRUNE') continue;
 
-    const existing = byKey.get(prop.patternKey);
+    const existing = prevByKey.get(prop.patternKey);
     byKey.set(prop.patternKey, {
       ...prop,
       decisionId: existing?.decisionId || prop.decisionId,
@@ -245,6 +262,15 @@ export function evaluatePostAdoptionRoi(ledgerEntries = [], analyzedSessions = [
         postFrictionRate,
         relativeImprovementPct,
         efficacyStatus: 'VALIDATED'
+      });
+    } else if (matchingFrictionSessions < cfg.minPostAdoptionFrictionSessions) {
+      // Single noisy episode on a low-baseline pattern is statistically underpowered for pruning
+      updatedLedger.push({
+        ...entry,
+        observedSessionsAfter: postSessions.length,
+        postFrictionRate,
+        relativeImprovementPct,
+        efficacyStatus: 'MONITORING'
       });
     } else {
       updatedLedger.push({

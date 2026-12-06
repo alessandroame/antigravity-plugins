@@ -308,6 +308,91 @@ describe('MAPE-K Primitive Router & Human-Gated Consent Ledger', () => {
     assert.equal(suppressed, null);
     assert.equal(shouldTriggerBackgroundMapekScan({ lastAnalysisAtMs: 0 }).shouldTrigger, true);
   });
+
+  it('prevents create-prune-recreate oscillation via PRUNED cooldown, stale proposal withdrawal, and low-sample guard', () => {
+    const nowMs = 1796536201625;
+    const oneHourMs = 3600 * 1000;
+    const sixtyOneDaysMs = 61 * 24 * oneHourMs;
+
+    const createProposal = {
+      decisionId: 'mapek-b409814f',
+      patternKey: 'process:premature-implementation-loop',
+      detectorId: 'PREMATURE_IMPLEMENTATION_LOOP',
+      targetLevel: 'L2b',
+      projectedSavedSeconds15: 862
+    };
+    const stalePruneProposal = {
+      decisionId: 'mapek-prune01',
+      patternKey: 'prune:process:premature-implementation-loop',
+      detectorId: 'PREMATURE_IMPLEMENTATION_LOOP',
+      targetLevel: 'PRUNE',
+      projectedSavedSeconds15: 160
+    };
+
+    // 1. PRUNED cooldown blocks re-proposing the same patternKey within 60 days
+    const prunedLedger = [
+      {
+        decisionId: 'mapek-b409814f',
+        patternKey: 'process:premature-implementation-loop',
+        status: 'PRUNED',
+        prunedAtMs: nowMs - oneHourMs
+      }
+    ];
+    const blockedByPrune = reconcilePendingDecisions([], prunedLedger, [createProposal], nowMs);
+    assert.deepEqual(blockedByPrune, []);
+
+    // After 60-day prune cooldown expires, the proposal can be reconsidered if friction persists
+    const allowedAfterCooldown = reconcilePendingDecisions(
+      [],
+      prunedLedger,
+      [createProposal],
+      nowMs + sixtyOneDaysMs
+    );
+    assert.equal(allowedAfterCooldown.length, 1);
+    assert.equal(allowedAfterCooldown[0].patternKey, createProposal.patternKey);
+
+    // 2. Obsolete existingPending proposals (e.g., PRUNE after artifact becomes VALIDATED) are withdrawn
+    const preservedPending = {
+      decisionId: 'mapek-keep01',
+      patternKey: 'process:context-entropy-drift',
+      targetLevel: 'L2c',
+      snoozedUntilMs: nowMs + 10000,
+      lastNotifiedAtMs: nowMs - 5000
+    };
+    const refreshed = reconcilePendingDecisions(
+      [stalePruneProposal, preservedPending],
+      [],
+      [{ ...preservedPending, decisionId: 'mapek-newid', projectedSavedSeconds15: 400 }],
+      nowMs
+    );
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0].patternKey, 'process:context-entropy-drift');
+    assert.equal(refreshed[0].decisionId, 'mapek-keep01');
+    assert.equal(refreshed[0].snoozedUntilMs, nowMs + 10000);
+    assert.equal(refreshed[0].lastNotifiedAtMs, nowMs - 5000);
+
+    // 3. Single noisy episode on a low-baseline pattern (6.7%) stays in MONITORING instead of STALE_CANDIDATE
+    const lowBaselineLedger = [
+      {
+        decisionId: 'mapek-lowbase',
+        patternKey: 'process:premature-implementation-loop',
+        detectorId: 'PREMATURE_IMPLEMENTATION_LOOP',
+        targetLevel: 'L2b',
+        targetArtifact: { relativePath: 'plugins/mapek/skills/pre-edit-scope-lock/SKILL.md' },
+        baselineFrictionRate: 0.067,
+        status: 'ACTIVE',
+        approvedAtMs: 1700000000000
+      }
+    ];
+    const singleNoisySession = Array.from({ length: 10 }, (_, i) => ({
+      conversationId: `low-${i}`,
+      endedAtMs: 1700000100000 + i * 1000,
+      episodes: i === 0 ? [{ detectorId: 'PREMATURE_IMPLEMENTATION_LOOP' }] : []
+    }));
+    const lowBaselineRoi = evaluatePostAdoptionRoi(lowBaselineLedger, singleNoisySession);
+    assert.equal(lowBaselineRoi.updatedLedger[0].efficacyStatus, 'MONITORING');
+    assert.equal(lowBaselineRoi.pruningClusters.length, 0);
+  });
 });
 
 describe('Static Validator Extensions: L2c agents/*.md & CommonMark <details> Nesting', () => {
