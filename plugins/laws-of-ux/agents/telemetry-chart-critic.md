@@ -2,7 +2,6 @@
 name: telemetry-chart-critic
 description: "Read-only perceptual and geometric critique subagent for multivariate time-series, forecasts, meteograms, and telemetry dashboards. Audits orthogonal visual channels, Color-by-Exception, spline fidelity, and 360x800 collision freedom without modifying files."
 tools:
-  - view_file
   - read_file
   - grep_search
   - find_by_name

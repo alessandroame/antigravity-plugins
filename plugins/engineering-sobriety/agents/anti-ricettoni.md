@@ -5,7 +5,6 @@ description: >-
   Audits proposed equations before coding (PRE-EDIT) and inspects stripped git diffs
   after coding (POST-EDIT) to block ad-hoc clamps, magic scales, causal skips, and test fudging.
 tools:
-  - view_file
   - read_file
   - grep_search
   - find_by_name
