@@ -41,13 +41,13 @@ Mandato (Max 3 Turni Tool):
 3. Apri la riga 1 con `BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` oppure `BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE`, poi elenca solo le righe `#Lxx-Lyy` che richiedono attenzione umana (max 5 punti) o `0` anomalie se i contratti reggono.
 ```
 
-> Immediately after launching the subagent, end the turn with `0` extra tool calls and wait for native Reactive Wakeup.
+> Immediately after launching the subagent, end the turn with `0` extra tool calls and wait for native Reactive Wakeup. Pair with a `90s` `schedule` watchdog if needed; IF the subagent stalls or times out, terminate it via `manage_subagents` (`kill`) before fixing or reporting.
 
 ---
 
-## Step 3: Pre-Human Fix & Compact Output (`~600px`, in Italian)
+## Step 3: Pre-Human Fix, 2-Round Circuit Breaker & Compact Output (`~600px`, in Italian)
 
-1. IF `Blind Diff Critic` finds a real bug or uncovered edge case, fix it and re-run the test suite **before** presenting the work to the user.
+1. **Max 2-Round Circuit Breaker (`MAX_BLIND_AUDIT_ROUNDS_PER_TURN = 2`)**: NEVER spawn more than **2** edit-separated `Blind Diff Critic` rounds in the same user turn. IF Round 1 returns `RICHIEDE_FIX`, fix real defects, re-run the test suite, and run at most 1 final Round 2 check. After Round 2, fix any remaining real defect, re-run tests, and present the result + residual `P2/P3` notes directly to the user (`delivery-gate-hook.mjs` unlocks delivery once Stage 1 tests pass).
 2. Present the `0-Click` Italian verdict (analyzed files, filtered noise `%`, test integrity status, and max 3 human-attention points) with the full matrix inside `<details>`:
 
 ```markdown

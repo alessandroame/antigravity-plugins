@@ -102,6 +102,8 @@ const BLIND_AUDIT_BYPASS_RX =
 const BLIND_AUDIT_OPS_CONFIRM_RX =
   /^\s*(?:si|sì|ok|vai|procedi|fallo|confermo|commit(?:\s+e\s+push)?|chiudi\s+lavorazione|\/(?:memory-sync|take-note|review-notes|next-step|handoff|plugin-analytics|telemetry-export|model-router|mapek|pattern-harvester))\s*[.!]?\s*$/i;
 
+export const MAX_BLIND_AUDIT_ROUNDS_PER_TURN = 2;
+
 const USER_TEST_REALIGN_APPROVAL_RX =
   /\b(?:riallinea(?:re)?\s+(?:l'oracolo|i\s+test|la\s+soglia)|aggiorna(?:re)?\s+(?:i\s+test|la\s+soglia(?:\s+del\s+test)?)|modifica(?:re)?\s+i\s+test|cambia(?:re)?\s+la\s+soglia|--allow-test-edits)\b/i;
 
@@ -218,6 +220,28 @@ function isToolResultStep(step) {
   }
   if (step.type === 'PLANNER_RESPONSE' || Array.isArray(step.tool_calls)) return false;
   return step.type === 'GENERIC' || step.status !== undefined || typeof step.content === 'string';
+}
+
+/**
+ * Extracts killed subagent UUIDs (or kill-all flag) from a `manage_subagents` tool call.
+ * @param {{ name?: string, args?: Record<string, unknown> }} toolCall
+ * @returns {{ killAll: boolean, ids: string[] } | null}
+ */
+function extractKilledSubagentUuids(toolCall) {
+  if (String(toolCall?.name || '').trim() !== 'manage_subagents') return null;
+  const args = toolCall?.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  const action = unwrapTranscriptString(args.Action ?? args.action ?? '').trim().toLowerCase();
+  if (action === 'kill_all') {
+    return { killAll: true, ids: [] };
+  }
+  if (action === 'kill') {
+    const rawIds = args.ConversationIds ?? args.conversationIds;
+    const rawText = Array.isArray(rawIds) ? JSON.stringify(rawIds) : String(rawIds ?? '');
+    const matches = rawText.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
+    const ids = [...new Set(matches.map((id) => id.toLowerCase()))];
+    return { killAll: false, ids };
+  }
+  return null;
 }
 
 function isFailedCommandOutput(resStatus, text) {
@@ -908,6 +932,20 @@ export function verifyTranscriptDeliveryGate(steps, options = {}) {
           }
         }
       }
+      if (name === 'manage_subagents') {
+        const killed = extractKilledSubagentUuids(tc);
+        if (killed?.killAll) {
+          pendingSubagentIds.clear();
+          lastSubagentReplyStep = stepIdx;
+        } else if (killed?.ids.length) {
+          for (const id of killed.ids) {
+            pendingSubagentIds.delete(id);
+          }
+          if (pendingSubagentIds.size === 0) {
+            lastSubagentReplyStep = stepIdx;
+          }
+        }
+      }
       if (name === 'ask_question') {
         lastAskQuestionStep = stepIdx;
       }
@@ -1459,30 +1497,145 @@ function isEligibleAuditorCall(tc, requiredScope) {
   return { eligible: false, inferredScope: null, reason: null };
 }
 
+const READ_ONLY_DIAGNOSTIC_SCRIPT_RX =
+  /^\s*node(?:\.exe)?\s+[^\r\n]*\b(?:diff-triage|anti-ricettoni-diff|validate|report|model-router|triage|status|mapek|pattern-harvester|delivery-gate-hook)\.mjs\b/i;
+const READ_ONLY_GIT_CMD_RX = /^\s*git\s+(?:status|diff|log|show|branch|rev-parse)\b/i;
+const READ_ONLY_INSPECTION_CMD_RX =
+  /^\s*(?:rg|grep|ag|fd|find|findstr|dir|ls|cat|head|tail|wc|type|more|less|pwd|stat|file|which|where|Get-Content|Get-ChildItem|Select-String|Select-Object|Get-Item|Test-Path|Measure-Object|Format-Table)\b/i;
+const NODE_INLINE_EVAL_RX = /^\s*node(?:\.exe)?\s+(?:-e|--eval|-p|--print|--check)\b/i;
+const INLINE_WRITE_HINT_RX =
+  /\b(?:writeFile|appendFile|unlink|rmSync|rmdirSync|mkdirSync|renameSync|copyFile|execSync|spawnSync|CreateFile|Out-File|Set-Content|Add-Content|Remove-Item)\b/i;
+const UNQUOTED_REDIR_RX = /(?:^|[^=><&|])>>?(?!\s*(?:\/dev\/null|nul|\$null)\b)/i;
+
+function splitShellSegmentsOutsideQuotes(cmd) {
+  const segments = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) {
+        current += cmd[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '|') {
+      if (ch === '|' && cmd[i + 1] === '|') i += 1;
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if (ch === '&' && cmd[i + 1] === '&') {
+      i += 1;
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function stripQuotedLiterals(segment) {
+  return segment.replace(/'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, ' ');
+}
+
+function isReadOnlyShellSegment(segment) {
+  if (!segment) return true;
+  if (INLINE_WRITE_HINT_RX.test(segment)) return false;
+  if (UNQUOTED_REDIR_RX.test(stripQuotedLiterals(segment))) return false;
+  return (
+    TEST_COMMAND_RX.test(segment) ||
+    UI_VERIFY_COMMAND_RX.test(segment) ||
+    READ_ONLY_DIAGNOSTIC_SCRIPT_RX.test(segment) ||
+    READ_ONLY_GIT_CMD_RX.test(segment) ||
+    READ_ONLY_INSPECTION_CMD_RX.test(segment) ||
+    NODE_INLINE_EVAL_RX.test(segment)
+  );
+}
+
+function isTurnMutationStep(step) {
+  const toolCalls = Array.isArray(step?.tool_calls) ? step.tool_calls : [];
+  if (toolCalls.length === 0) return false;
+  for (const tc of toolCalls) {
+    if (!tc || !tc.name) continue;
+    const extractedEdit = extractEditOperations(tc);
+    if (extractedEdit) {
+      const rawPath = extractedEdit.path;
+      if (rawPath && !SCRATCH_OR_BRAIN_RX.test(rawPath) && !COGNITIVE_OR_DOC_RX.test(rawPath)) {
+        const domain = classifyFileDomain(rawPath);
+        if (
+          domain === 'ui' ||
+          domain === 'test' ||
+          (domain === 'code' && VERIFIABLE_CODE_RX.test(rawPath))
+        ) {
+          return true;
+        }
+      }
+    }
+    if (tc.name === 'invoke_subagent') {
+      const typeName = unwrapTranscriptString(tc.args?.TypeName || tc.args?.SubagentName || '')
+        .trim()
+        .toLowerCase();
+      if (typeName === 'self') return true;
+    }
+    if (tc.name === 'run_command') {
+      const cmd = unwrapTranscriptString(tc.args?.CommandLine || tc.args?.command || '').trim();
+      if (!cmd) continue;
+      const segments = splitShellSegmentsOutsideQuotes(cmd);
+      if (segments.some((seg) => !isReadOnlyShellSegment(seg))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Non-spoofable 3-step UUID verification of an independent blind auditor in `transcript.jsonl`.
- * Rejects `send_message` reuse, subagents launched before `maxEditStep`, and cross-domain auditors.
+ * Rejects `send_message` reuse, subagents launched before `maxEditStep`, and cross-domain auditors,
+ * and tracks distinct edit-separated blind audit rounds within the active user turn.
  * @param {Array<Record<string, any>>} steps
  * @param {number} maxEditStep
- * @param {{ requiredScope?: 'CODE' | 'UI', brainDir?: string }} [options]
+ * @param {{ requiredScope?: 'CODE' | 'UI', brainDir?: string, maxAuditRounds?: number }} [options]
  * @returns {{
  *   invoked: boolean,
  *   pending: boolean,
  *   verdict: 'APPROVATO' | 'RICHIEDE_FIX' | null,
  *   matchedScope: string | null,
  *   subagentId: string | null,
- *   rejectedReason: string | null
+ *   rejectedReason: string | null,
+ *   completedRoundsInTurn: number,
+ *   maxAuditRounds: number,
+ *   maxRoundsReached: boolean
  * }}
  */
 export function verifyIndependentAuditInTranscript(steps, maxEditStep = -1, options = {}) {
   const requiredScope = options.requiredScope === 'UI' ? 'UI' : 'CODE';
+  const maxAuditRounds =
+    Number.isInteger(options.maxAuditRounds) && options.maxAuditRounds >= 1
+      ? options.maxAuditRounds
+      : MAX_BLIND_AUDIT_ROUNDS_PER_TURN;
   const result = {
     invoked: false,
     pending: false,
     verdict: null,
     matchedScope: null,
     subagentId: null,
-    rejectedReason: null
+    rejectedReason: null,
+    completedRoundsInTurn: 0,
+    maxAuditRounds,
+    maxRoundsReached: false,
+    killedPostEditCount: 0
   };
   if (!Array.isArray(steps) || steps.length === 0) return result;
 
@@ -1496,13 +1649,97 @@ export function verifyIndependentAuditInTranscript(steps, maxEditStep = -1, opti
     }
   }
   const effectiveMinStep = Math.max(maxEditStep, lastUserStepIdx);
-  const spawnedIds = new Map();
+  const turnSpawnedIds = new Map();
+  const postEditSpawnedIds = new Map();
   const seenUuids = new Set();
+  const mutationStepsInTurn = [];
+  const completedTurnAudits = [];
+
+  let hasBlockingFix = false;
+  let acceptedResponseCount = 0;
 
   for (let i = 0; i < sorted.length; i++) {
     const st = sorted[i];
     const stepIdx = typeof st.step_index === 'number' ? st.step_index : i;
-    if (stepIdx <= effectiveMinStep) continue;
+    if (stepIdx <= lastUserStepIdx) continue;
+
+    if (isTurnMutationStep(st)) {
+      mutationStepsInTurn.push(stepIdx);
+    }
+
+    if (isSystemMessageStep(st)) {
+      const content = typeof st.content === 'string' ? st.content : '';
+      const senderMatch = content.match(/\[Message\]\s+timestamp=\S+\s+sender=([0-9a-f-]{36})\b/i);
+      if (!senderMatch) continue;
+      const senderUuid = senderMatch[1].toLowerCase();
+      if (!turnSpawnedIds.has(senderUuid)) continue;
+
+      const meta = turnSpawnedIds.get(senderUuid);
+      let record = parseBlindAuditVerdict(content);
+      if (
+        (!record.verdict || !record.scope) &&
+        options.brainDir &&
+        Array.isArray(st.truncated_fields) &&
+        st.truncated_fields.includes('content')
+      ) {
+        const childTranscript = join(options.brainDir, senderUuid, '.system_generated', 'logs', 'transcript.jsonl');
+        if (existsSync(childTranscript)) {
+          try {
+            const childRaw = readFileSync(childTranscript, 'utf-8');
+            const assistantReplyText = extractChildAssistantReplyText(childRaw);
+            const childRecord = parseBlindAuditVerdict(assistantReplyText);
+            if (childRecord.verdict) {
+              record = childRecord;
+            }
+          } catch (err) {
+            result.rejectedReason = `child_transcript_unreadable:${err?.code || 'ERR'}`;
+          }
+        }
+      }
+
+      turnSpawnedIds.delete(senderUuid);
+      const effectiveScope = record.scope || meta.inferredScope || requiredScope;
+      const scopeCompatible =
+        effectiveScope === 'TONE' || effectiveScope === 'SKILL'
+          ? false
+          : requiredScope === 'CODE'
+            ? effectiveScope === 'CODE'
+            : effectiveScope === 'UI' || effectiveScope === 'CODE';
+
+      if (scopeCompatible && (record.verdict === 'APPROVATO' || record.verdict === 'RICHIEDE_FIX')) {
+        completedTurnAudits.push({
+          spawnStepIdx: meta.stepIdx,
+          replyStepIdx: stepIdx,
+          verdict: record.verdict
+        });
+      }
+
+      if (stepIdx <= effectiveMinStep || !postEditSpawnedIds.has(senderUuid)) {
+        continue;
+      }
+      postEditSpawnedIds.delete(senderUuid);
+
+      if (!scopeCompatible) {
+        result.rejectedReason = 'cross_domain_rejected';
+        continue;
+      }
+
+      acceptedResponseCount += 1;
+      if (hasBlockingFix) {
+        // Sticky blocking verdict: once RICHIEDE_FIX is issued after maxEditStep, a later APPROVATO without a newer edit cannot clear it
+        continue;
+      }
+      if (record.verdict === 'RICHIEDE_FIX') {
+        hasBlockingFix = true;
+      }
+      if (record.verdict || !result.verdict) {
+        result.subagentId = senderUuid;
+        result.matchedScope = effectiveScope;
+        result.verdict = record.verdict || null;
+      }
+      continue;
+    }
+
     const toolCalls = Array.isArray(st.tool_calls) ? st.tool_calls : [];
     if (toolCalls.length === 0) continue;
 
@@ -1525,10 +1762,30 @@ export function verifyIndependentAuditInTranscript(steps, maxEditStep = -1, opti
 
     for (let k = 0; k < toolCalls.length; k++) {
       const tc = toolCalls[k];
-      if (tc?.name !== 'invoke_subagent') continue;
+      if (!tc || !tc.name) continue;
+      if (tc.name === 'manage_subagents') {
+        const killed = extractKilledSubagentUuids(tc);
+        if (killed?.killAll) {
+          if (stepIdx > effectiveMinStep && postEditSpawnedIds.size > 0) {
+            result.killedPostEditCount += postEditSpawnedIds.size;
+          }
+          turnSpawnedIds.clear();
+          postEditSpawnedIds.clear();
+        } else if (killed?.ids.length) {
+          for (const id of killed.ids) {
+            turnSpawnedIds.delete(id);
+            if (stepIdx > effectiveMinStep && postEditSpawnedIds.delete(id)) {
+              result.killedPostEditCount += 1;
+            }
+          }
+        }
+        continue;
+      }
+      if (tc.name !== 'invoke_subagent') continue;
+
       const eligibility = isEligibleAuditorCall(tc, requiredScope);
       if (!eligibility.eligible) {
-        if (eligibility.reason) {
+        if (stepIdx > effectiveMinStep && eligibility.reason) {
           result.rejectedReason = eligibility.reason;
         }
         const skippedPosContent = typeof resultSteps[k]?.content === 'string' ? resultSteps[k].content : '';
@@ -1555,85 +1812,61 @@ export function verifyIndependentAuditInTranscript(steps, maxEditStep = -1, opti
         }
       }
       if (matchedUuid) {
-        result.invoked = true;
         seenUuids.add(matchedUuid);
-        spawnedIds.set(matchedUuid, { stepIdx, inferredScope: eligibility.inferredScope });
-        result.subagentId = matchedUuid;
-      }
-    }
-  }
-
-  if (!result.invoked || spawnedIds.size === 0) {
-    return result;
-  }
-
-  let hasBlockingFix = false;
-  let acceptedResponseCount = 0;
-
-  for (const st of sorted) {
-    const stepIdx = typeof st.step_index === 'number' ? st.step_index : 0;
-    if (stepIdx <= effectiveMinStep) continue;
-    if (!isSystemMessageStep(st)) continue;
-
-    const content = typeof st.content === 'string' ? st.content : '';
-    const senderMatch = content.match(/\[Message\]\s+timestamp=\S+\s+sender=([0-9a-f-]{36})\b/i);
-    if (!senderMatch) continue;
-    const senderUuid = senderMatch[1].toLowerCase();
-    if (!spawnedIds.has(senderUuid)) continue;
-
-    const meta = spawnedIds.get(senderUuid);
-    let record = parseBlindAuditVerdict(content);
-    if (
-      (!record.verdict || !record.scope) &&
-      options.brainDir &&
-      Array.isArray(st.truncated_fields) &&
-      st.truncated_fields.includes('content')
-    ) {
-      const childTranscript = join(options.brainDir, senderUuid, '.system_generated', 'logs', 'transcript.jsonl');
-      if (existsSync(childTranscript)) {
-        try {
-          const childRaw = readFileSync(childTranscript, 'utf-8');
-          const assistantReplyText = extractChildAssistantReplyText(childRaw);
-          const childRecord = parseBlindAuditVerdict(assistantReplyText);
-          if (childRecord.verdict) {
-            record = childRecord;
+        const meta = { stepIdx, inferredScope: eligibility.inferredScope };
+        turnSpawnedIds.set(matchedUuid, meta);
+        if (stepIdx > effectiveMinStep) {
+          result.invoked = true;
+          postEditSpawnedIds.set(matchedUuid, meta);
+          if (!result.verdict) {
+            result.subagentId = matchedUuid;
           }
-        } catch (err) {
-          result.rejectedReason = `child_transcript_unreadable:${err?.code || 'ERR'}`;
         }
       }
     }
+  }
 
-    spawnedIds.delete(senderUuid);
-    const effectiveScope = record.scope || meta.inferredScope || requiredScope;
-    const scopeCompatible =
-      effectiveScope === 'TONE' || effectiveScope === 'SKILL'
-        ? false
-        : requiredScope === 'CODE'
-          ? effectiveScope === 'CODE'
-          : effectiveScope === 'UI' || effectiveScope === 'CODE';
+  completedTurnAudits.sort((a, b) => a.replyStepIdx - b.replyStepIdx);
+  const mutationSet = new Set(mutationStepsInTurn);
+  if (maxEditStep > lastUserStepIdx) {
+    mutationSet.add(maxEditStep);
+  }
+  const effectiveMutationSteps = [...mutationSet].sort((a, b) => a - b);
+  const firstMutationStep = effectiveMutationSteps.length > 0 ? effectiveMutationSteps[0] : -1;
+  const hasMutationStrictlyBetween = (low, high) =>
+    effectiveMutationSteps.some((m) => m > low && m < high);
 
-    if (!scopeCompatible) {
-      result.rejectedReason = 'cross_domain_rejected';
+  let completedRoundsInTurn = 0;
+  let lastRoundReplyStep = -1;
+  for (const audit of completedTurnAudits) {
+    // Ignore pre-edit auditors launched before the first mutation in the turn
+    if (firstMutationStep >= 0 && audit.spawnStepIdx <= firstMutationStep) {
       continue;
     }
-
-    acceptedResponseCount += 1;
-    if (hasBlockingFix) {
-      // Sticky blocking verdict: once RICHIEDE_FIX is issued after maxEditStep, a later APPROVATO without a newer edit cannot clear it
-      continue;
-    }
-    if (record.verdict === 'RICHIEDE_FIX') {
-      hasBlockingFix = true;
-    }
-    if (record.verdict || !result.verdict) {
-      result.subagentId = senderUuid;
-      result.matchedScope = effectiveScope;
-      result.verdict = record.verdict || null;
+    if (completedRoundsInTurn === 0) {
+      completedRoundsInTurn = 1;
+      lastRoundReplyStep = audit.replyStepIdx;
+    } else if (
+      audit.spawnStepIdx > lastRoundReplyStep &&
+      hasMutationStrictlyBetween(lastRoundReplyStep, audit.spawnStepIdx)
+    ) {
+      completedRoundsInTurn += 1;
+      lastRoundReplyStep = audit.replyStepIdx;
     }
   }
 
-  result.pending = !hasBlockingFix && spawnedIds.size > 0;
+  result.completedRoundsInTurn = completedRoundsInTurn;
+  result.maxRoundsReached = completedRoundsInTurn >= maxAuditRounds;
+  result.pending = result.invoked ? !hasBlockingFix && postEditSpawnedIds.size > 0 : false;
+  if (
+    !result.pending &&
+    acceptedResponseCount === 0 &&
+    !result.verdict &&
+    postEditSpawnedIds.size === 0
+  ) {
+    result.invoked = false;
+    result.subagentId = null;
+  }
   if (!result.pending && acceptedResponseCount === 0 && result.rejectedReason === 'cross_domain_rejected') {
     result.invoked = false;
     result.subagentId = null;

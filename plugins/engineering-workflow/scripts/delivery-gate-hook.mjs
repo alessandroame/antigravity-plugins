@@ -339,6 +339,7 @@ async function runStopHook() {
   const reviewDiffHash8 = computeReviewDiffHash8(scopedDiff);
   const userPromptText = extractLastUserPromptText(steps);
   let antiRicettoniCoveredAllFiles = false;
+  let killedAuditPostEditCount = 0;
 
   // Stage 1: Tests, UI Probe, and Test Assertion Integrity take precedence
   if (!verdict.ok) {
@@ -425,18 +426,24 @@ async function runStopHook() {
         requiredScope: auditNeed.requiredScope,
         brainDir
       });
-      if (blindCheck.verdict === 'RICHIEDE_FIX') {
-        activeStage = 'STAGE_2C_UNRESOLVED_AUDIT_FIX';
-        activeReasonIt = `[BLIND-AUDIT RICHIEDE_FIX] Il revisore indipendente ha rilevato anomalie (${blindCheck.matchedScope || auditNeed.requiredScope}). Correggi i difetti segnalati, riesegui test/sonde e verifica con un nuovo revisore cieco prima di consegnare.`;
-      } else if (blindCheck.pending) {
+      killedAuditPostEditCount = blindCheck.killedPostEditCount || 0;
+      if (blindCheck.pending) {
         process.stdout.write('{}\n');
         process.exit(0);
+      } else if (blindCheck.maxRoundsReached) {
+        // Circuit breaker: max 2 independent blind-audit rounds reached in this user turn and Stage 1 tests/probes are green.
+        activeStage = null;
+      } else if (blindCheck.verdict === 'RICHIEDE_FIX') {
+        activeStage = 'STAGE_2C_UNRESOLVED_AUDIT_FIX';
+        const curRound = blindCheck.completedRoundsInTurn || 1;
+        activeReasonIt = `[BLIND-AUDIT RICHIEDE_FIX] (Round ${curRound}/${blindCheck.maxAuditRounds}) Il revisore indipendente ha rilevato anomalie (${blindCheck.matchedScope || auditNeed.requiredScope}). Correggi i difetti segnalati, riesegui test/sonde e verifica con un ultimo revisore cieco (round ${curRound + 1}/${blindCheck.maxAuditRounds}) prima di consegnare.`;
       } else if (!blindCheck.invoked || !blindCheck.verdict) {
         activeStage = 'STAGE_2B_BLIND_DIFF_CRITIC';
         const scopeLabel = auditNeed.requiredScope;
+        const nextRound = (blindCheck.completedRoundsInTurn || 0) + 1;
         const auditorRole =
           scopeLabel === 'UI' ? 'Blind UX Auditor (o telemetry-chart-critic per grafici)' : 'Blind Diff Critic';
-        activeReasonIt = `[BLIND-AUDIT ${scopeLabel}] Modifica sostanziosa rilevata (${auditNeed.prodAndUiFiles.length} file, ${auditNeed.prodAndUiChangedLines} righe, ${auditNeed.unsafeSinkCount} UNSAFE_SINK). L'auto-audit è vietato: invoca un subagent \`research\` fresco (\`Role: "${auditorRole}"\`) passando solo requisito e diff/sonda (zero giustificazioni dell'autore) con Riga 1 \`BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: ${scopeLabel}\`.`;
+        activeReasonIt = `[BLIND-AUDIT ${scopeLabel}] (Round ${nextRound}/${blindCheck.maxAuditRounds}) Modifica sostanziosa rilevata (${auditNeed.prodAndUiFiles.length} file, ${auditNeed.prodAndUiChangedLines} righe, ${auditNeed.unsafeSinkCount} UNSAFE_SINK). L'auto-audit è vietato: invoca un subagent \`research\` fresco (\`Role: "${auditorRole}"\`) passando solo requisito e diff/sonda (zero giustificazioni dell'autore) con Riga 1 \`BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: ${scopeLabel}\`.`;
       }
     }
   }
@@ -446,7 +453,8 @@ async function runStopHook() {
     process.exit(0);
   }
 
-  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}:${behavioralHash8}:${reviewDiffHash8}`;
+  const killSuffix = killedAuditPostEditCount > 0 ? `:k${killedAuditPostEditCount}` : '';
+  const stageKey = `${activeStage}:${verdict.lastCodeEditStep}:${verdict.lastUiEditStep}:${verdict.testIntegrityViolation ? 'tamper' : 'clean'}:${diffHash8}:${behavioralHash8}:${reviewDiffHash8}${killSuffix}`;
   if (
     prevState.remindedStageKeys.includes(stageKey) ||
     prevState.lastRemindedSignature === stageKey

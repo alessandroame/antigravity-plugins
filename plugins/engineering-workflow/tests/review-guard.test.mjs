@@ -14,6 +14,7 @@ import {
   evaluateIndependentAuditNeed,
   extractEditOperations,
   isTestFilePath,
+  MAX_BLIND_AUDIT_ROUNDS_PER_TURN,
   resolveTurnCommandOutcomes,
   validateSmokeFlowConfig,
   verifyIndependentAuditInTranscript,
@@ -1322,6 +1323,293 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       const hookOut = JSON.parse(hookRaw);
       assert.equal(hookOut.decision, 'continue');
       assert.match(hookOut.reason, /\[BLIND-AUDIT CODE\]/);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces MAX_BLIND_AUDIT_ROUNDS_PER_TURN (2 rounds), blocks no-edit rerolls, still enforces Stage 1 tests after Round 2 fixes, and resets on a new user turn', () => {
+    assert.equal(MAX_BLIND_AUDIT_ROUNDS_PER_TURN, 2);
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-blind-2round-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const targetFile = join(repoDir, 'src', 'engine.mjs');
+      writeFileSync(targetFile, 'export const run = () => 1;\n', 'utf-8');
+      git(['add', 'src/engine.mjs']);
+      git(['commit', '-m', 'chore: init']);
+
+      const bigBody = Array.from({ length: 85 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
+      writeFileSync(targetFile, bigBody, 'utf-8');
+
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const runHook = (steps, convId = 'conv-2round-cap') => {
+        writeFileSync(transcriptFile, steps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+        const out = spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: convId,
+            terminationReason: 'NO_TOOL_CALL',
+            fullyIdle: true,
+            workspacePaths: [repoDir],
+            transcriptPath: transcriptFile
+          }),
+          encoding: 'utf-8',
+          env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+        }).stdout.trim();
+        return JSON.parse(out);
+      };
+
+      // Stop #1: Edit E1 + green npm test -> requests Blind Diff Critic (Round 1/2)
+      const baseTurn = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-10T04:00:00Z', content: 'Refactor engine core' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: targetFile } }] },
+        { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      const stop1 = runHook(baseTurn);
+      assert.equal(stop1.decision, 'continue');
+      assert.match(stop1.reason, /\[BLIND-AUDIT CODE\] \(Round 1\/2\)/);
+
+      // Stop #2: Round 1 Blind Diff Critic returns RICHIEDE_FIX -> still blocks (1/2)
+      const uuidR1 = '11111111-2222-4333-8444-555555555551';
+      const afterR1 = [
+        ...baseTurn,
+        { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit R1' } }] },
+        { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidR1 }) },
+        { step_index: 8, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:01:00Z sender=${uuidR1} content=BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE` }
+      ];
+      const checkR1 = verifyIndependentAuditInTranscript(afterR1, 2, { requiredScope: 'CODE' });
+      assert.equal(checkR1.completedRoundsInTurn, 1);
+      assert.equal(checkR1.maxRoundsReached, false);
+      assert.equal(checkR1.verdict, 'RICHIEDE_FIX');
+
+      const stop2 = runHook(afterR1);
+      assert.equal(stop2.decision, 'continue');
+      assert.match(stop2.reason, /\[BLIND-AUDIT RICHIEDE_FIX\] \(Round 1\/2\)/);
+
+      // No-edit reroll spoof: read-only commands (including common inspection commands like Get-Content, rg, node -e)
+      // + 2nd Blind Diff Critic APPROVATO without editing MUST NOT increment round count or clear RICHIEDE_FIX
+      const uuidReroll = '11111111-2222-4333-8444-555555555599';
+      const rerollSteps = [
+        ...afterR1,
+        { step_index: 9, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'Get-Content src/engine.mjs; rg "f0" src/engine.mjs; node -e "console.log(1)"' } }] },
+        { step_index: 10, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 11, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit reroll' } }] },
+        { step_index: 12, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidReroll }) },
+        { step_index: 13, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:01:30Z sender=${uuidReroll} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` }
+      ];
+      const checkReroll = verifyIndependentAuditInTranscript(rerollSteps, 2, { requiredScope: 'CODE' });
+      assert.equal(checkReroll.completedRoundsInTurn, 1);
+      assert.equal(checkReroll.maxRoundsReached, false);
+      assert.equal(checkReroll.verdict, 'RICHIEDE_FIX');
+
+      // Compound or redirected mutations (e.g. git diff > out.mjs, Get-Content; Set-Content, rm -f validate.mjs) DO count as mutations between rounds
+      for (const mutCmd of [
+        'git diff > out.mjs',
+        'Get-Content src/engine.mjs; Set-Content src/engine.mjs "x"',
+        'git status && node scripts/mutate.mjs',
+        'rm -f validate.mjs'
+      ]) {
+        const mutSteps = [
+          ...afterR1,
+          { step_index: 9, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: mutCmd } }] },
+          { step_index: 10, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+          { step_index: 11, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit after cmd' } }] },
+          { step_index: 12, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidReroll }) },
+          { step_index: 13, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:01:30Z sender=${uuidReroll} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` }
+        ];
+        const checkMut = verifyIndependentAuditInTranscript(mutSteps, 2, { requiredScope: 'CODE' });
+        assert.equal(checkMut.completedRoundsInTurn, 2, `Expected mutation detection for: ${mutCmd}`);
+      }
+
+      // Pre-edit auditor before E1 MUST NOT burn Round 1 on the post-edit Round 1 RICHIEDE_FIX
+      const uuidPreEdit = '11111111-2222-4333-8444-555555555500';
+      const preEditBeforeR1 = [
+        { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-10T04:00:00Z', content: 'Refactor engine core' },
+        { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Pre-edit check' } }] },
+        { step_index: 3, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidPreEdit }) },
+        { step_index: 4, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:00:10Z sender=${uuidPreEdit} content=BLIND_AUDIT_VERDICT: APPROVATO | SCOPE: CODE` },
+        { step_index: 5, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: targetFile } }] },
+        { step_index: 6, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 7, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 8, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      assert.equal(verifyIndependentAuditInTranscript(preEditBeforeR1, 5, { requiredScope: 'CODE' }).completedRoundsInTurn, 0);
+      const preEditWithPostR1 = [
+        ...preEditBeforeR1,
+        { step_index: 9, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Post-edit R1' } }] },
+        { step_index: 10, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidR1 }) },
+        { step_index: 11, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:00:30Z sender=${uuidR1} content=BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE` }
+      ];
+      const checkPrePlusPost = verifyIndependentAuditInTranscript(preEditWithPostR1, 5, { requiredScope: 'CODE' });
+      assert.equal(checkPrePlusPost.completedRoundsInTurn, 1);
+      assert.equal(checkPrePlusPost.maxRoundsReached, false);
+      assert.equal(checkPrePlusPost.verdict, 'RICHIEDE_FIX');
+      const stopPrePlusPost = runHook(preEditWithPostR1, 'conv-pre-edit-plus-r1');
+      assert.equal(stopPrePlusPost.decision, 'continue');
+      assert.match(stopPrePlusPost.reason, /\[BLIND-AUDIT RICHIEDE_FIX\] \(Round 1\/2\)/);
+
+      // Genuine Round 2: Edit E2 + green npm test + Round 2 Blind Diff Critic returning RICHIEDE_FIX -> hits cap (2/2)
+      const uuidR2 = '11111111-2222-4333-8444-555555555552';
+      const afterR2 = [
+        ...afterR1,
+        { step_index: 9, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: targetFile } }] },
+        { step_index: 10, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 11, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 12, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+        { step_index: 13, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit R2' } }] },
+        { step_index: 14, type: 'GENERIC', content: JSON.stringify({ conversationId: uuidR2 }) },
+        { step_index: 15, type: 'SYSTEM_MESSAGE', content: `[Message] timestamp=2026-12-10T04:02:00Z sender=${uuidR2} content=BLIND_AUDIT_VERDICT: RICHIEDE_FIX | SCOPE: CODE` }
+      ];
+      const checkR2 = verifyIndependentAuditInTranscript(afterR2, 9, { requiredScope: 'CODE' });
+      assert.equal(checkR2.completedRoundsInTurn, 2);
+      assert.equal(checkR2.maxRoundsReached, true);
+      assert.equal(checkR2.verdict, 'RICHIEDE_FIX');
+
+      // Path A: Immediate delivery with residual notes is allowed once 2 rounds completed and Stage 1 tests passed
+      assert.deepEqual(runHook(afterR2), {});
+
+      // Path B: Post-Round-2 code fix E3 without re-running tests MUST STILL trigger Stage 1 block
+      const afterR2FixNoTests = [
+        ...afterR2,
+        { step_index: 16, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: targetFile } }] },
+        { step_index: 17, type: 'GENERIC', status: 'DONE', content: 'OK' }
+      ];
+      const stopPathB = runHook(afterR2FixNoTests);
+      assert.equal(stopPathB.decision, 'continue');
+      assert.match(stopPathB.reason, /\[DELIVERY-GATE\]/);
+
+      // Path B2: Once tests pass after E3, delivery unlocks WITHOUT demanding a 3rd Blind Diff Critic
+      const afterR2FixWithTests = [
+        ...afterR2FixNoTests,
+        { step_index: 18, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 19, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      assert.deepEqual(runHook(afterR2FixWithTests), {});
+
+      // New explicit user turn resets completedRoundsInTurn to 0
+      const newTurnSteps = [
+        ...afterR2FixWithTests,
+        { step_index: 20, type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-10T04:05:00Z', content: 'Refactor second module' },
+        { step_index: 21, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: targetFile } }] },
+        { step_index: 22, type: 'GENERIC', status: 'DONE', content: 'OK' },
+        { step_index: 23, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+        { step_index: 24, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+      ];
+      const checkNewTurn = verifyIndependentAuditInTranscript(newTurnSteps, 21, { requiredScope: 'CODE' });
+      assert.equal(checkNewTurn.completedRoundsInTurn, 0);
+      assert.equal(checkNewTurn.maxRoundsReached, false);
+      assert.equal(checkNewTurn.invoked, false);
+
+      const stopNewTurn = runHook(newTurnSteps);
+      assert.equal(stopNewTurn.decision, 'continue');
+      assert.match(stopNewTurn.reason, /\[BLIND-AUDIT CODE\] \(Round 1\/2\)/);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('clears pending subagent state in verifyTranscriptDeliveryGate and verifyIndependentAuditInTranscript when manage_subagents kills a stalled critic', () => {
+    const stalledUuid = 'deadbeef-dead-4bee-8bee-deadbeef0001';
+    const extraUuid = 'deadbeef-dead-4bee-8bee-deadbeef0002';
+    const killByIdSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Audit core' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'src/engine.mjs' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' },
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit' } }] },
+      { step_index: 7, type: 'GENERIC', content: JSON.stringify({ conversationId: stalledUuid }) },
+      { step_index: 8, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_subagents', args: { Action: 'kill', ConversationIds: [stalledUuid] } }] },
+      { step_index: 9, type: 'GENERIC', status: 'DONE', content: 'Killed.' }
+    ];
+
+    const gateKill = verifyTranscriptDeliveryGate(killByIdSteps);
+    assert.equal(gateKill.skippedReason, null);
+    assert.equal(gateKill.ok, true);
+
+    const auditKill = verifyIndependentAuditInTranscript(killByIdSteps, 2, { requiredScope: 'CODE' });
+    assert.equal(auditKill.pending, false);
+    assert.equal(auditKill.completedRoundsInTurn, 0);
+
+    const killAllSteps = [
+      ...killByIdSteps.slice(0, 7),
+      { step_index: 8, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Blind Diff Critic', Prompt: 'Audit 2' } }] },
+      { step_index: 9, type: 'GENERIC', content: JSON.stringify({ conversationId: extraUuid }) },
+      { step_index: 10, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_subagents', args: { Action: 'kill_all' } }] },
+      { step_index: 11, type: 'GENERIC', status: 'DONE', content: 'All killed.' }
+    ];
+    const gateKillAll = verifyTranscriptDeliveryGate(killAllSteps);
+    assert.equal(gateKillAll.skippedReason, null);
+    assert.equal(gateKillAll.ok, true);
+
+    const auditKillAll = verifyIndependentAuditInTranscript(killAllSteps, 2, { requiredScope: 'CODE' });
+    assert.equal(auditKillAll.pending, false);
+    assert.equal(auditKillAll.invoked, false);
+    assert.equal(auditKillAll.subagentId, null);
+    assert.equal(auditKillAll.completedRoundsInTurn, 0);
+    assert.equal(auditKillAll.killedPostEditCount, 2);
+
+    // End-to-end Stop hook check: Stop #1 requests critic -> critic hangs and is killed via manage_subagents -> Stop #2 still requests replacement critic (and retries once)
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ag-kill-e2e-'));
+    try {
+      const repoDir = join(tempRoot, 'repo');
+      const analyticsDir = join(tempRoot, 'analytics');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      mkdirSync(analyticsDir, { recursive: true });
+      const git = (args) => {
+        const r = spawnSync('git', args, { cwd: repoDir, encoding: 'utf-8', windowsHide: true });
+        assert.equal(r.status, 0, r.stderr);
+      };
+      git(['init']);
+      git(['config', 'user.name', 'Test']);
+      git(['config', 'user.email', 'test@example.com']);
+      const appFile = join(repoDir, 'src', 'engine.mjs');
+      writeFileSync(appFile, 'export const a = 1;\n', 'utf-8');
+      git(['add', 'src/engine.mjs']);
+      git(['commit', '-m', 'chore: init']);
+      writeFileSync(appFile, Array.from({ length: 85 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n', 'utf-8');
+
+      const transcriptFile = join(tempRoot, 'transcript.jsonl');
+      const runHookSteps = (steps) => {
+        writeFileSync(transcriptFile, steps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf-8');
+        return JSON.parse(
+          spawnSync(process.execPath, [DELIVERY_HOOK_SCRIPT], {
+            input: JSON.stringify({
+              conversationId: 'conv-kill-e2e',
+              terminationReason: 'NO_TOOL_CALL',
+              fullyIdle: true,
+              workspacePaths: [repoDir],
+              transcriptPath: transcriptFile
+            }),
+            encoding: 'utf-8',
+            env: { ...process.env, ANTIGRAVITY_ANALYTICS_DIR: analyticsDir }
+          }).stdout.trim()
+        );
+      };
+
+      const preSpawn = killByIdSteps.slice(0, 5);
+      const stop1 = runHookSteps(preSpawn);
+      assert.equal(stop1.decision, 'continue');
+      assert.match(stop1.reason, /\[BLIND-AUDIT CODE\] \(Round 1\/2\)/);
+
+      const stopAfterKill = runHookSteps(killByIdSteps);
+      assert.equal(stopAfterKill.decision, 'continue');
+      assert.match(stopAfterKill.reason, /\[BLIND-AUDIT CODE\] \(Round 1\/2\)/);
+
+      // Stopping a third time with zero further action respects the 1-retry stage breaker
+      assert.deepEqual(runHookSteps(killByIdSteps), {});
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

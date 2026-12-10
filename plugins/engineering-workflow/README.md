@@ -1,4 +1,4 @@
-# Antigravity Plugin: Engineering Workflow, Blind Diff Review & Shift-Left Delivery Gates (`v1.3.0`)
+# Antigravity Plugin: Engineering Workflow, Blind Diff Review & Shift-Left Delivery Gates (`v1.3.1`)
 
 Plugin per Google Antigravity che automatizza la **governance Git chirurgica**, la **localizzazione deterministica dei guasti**, l'**integrità della suite di test**, il **triage avversariale dei diff (`/review-diff`)**, il **collaudo UI multi-viewport headless** e la **certificazione meccanica delle ricevute sul transcript (`Stop` hook)**.
 
@@ -10,7 +10,7 @@ Rimuovere il collo di bottiglia di review e collaudo manuale generato dall'uso i
 1. **Integrità dei test e guardia anti-addomesticamento**: auto-discovery di tutte le suite `*.test.*` e rilevamento automatico su `git diff` di asserzioni preesistenti cancellate/alterate o di *faux-test* tautologici (`assert.ok(true)`).
 2. **Pre-review avversariale cieca (`/review-diff`)**: filtraggio del rumore meccanico del diff (-60..80% di righe da leggere) e ispezione in sola lettura tramite subagent isolato `Blind Diff Critic`.
 3. **Collaudo UI multi-viewport riproducibile (`ui-smoke-runner.mjs`)**: esecuzione headless automatica dei flussi salvati in `.agents/smoke-flows.json` (`360x800` Mobile, `800x480` Embedded/Raspberry, `1280x800` Desktop) con iniezione di `ui-geometry-probe.js` prima e dopo ogni azione.
-4. **Certificazione della consegna sul transcript (`delivery-gate-hook.mjs`)**: hook `Stop` che intercetta modifiche `edit_file`/`write_file` effettuate *dopo* l'ultimo test o prive di verifica UI, forzando un giro di verifica automatica (`decision: "continue"`, circuit breaker 1-retry) prima di disturbare l'operatore umano.
+4. **Certificazione della consegna sul transcript (`delivery-gate-hook.mjs`)**: hook `Stop` che intercetta modifiche `edit_file`/`write_file` effettuate *dopo* l'ultimo test o prive di verifica UI, forzando un giro di verifica automatica (`decision: "continue"`, circuit breaker 1-retry per stage e tetto massimo di `2` round per `Blind Diff Critic`) prima di disturbare l'operatore umano.
 
 ---
 
