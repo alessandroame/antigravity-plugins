@@ -30,7 +30,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `engineering-workflow` (v1.3.1) | Plugin | `🟢 Completato` | Git chirurgico, C#/xUnit, diff < 80ms, gate `Stop` 2 stadi e tetto 2-round `Blind Diff Critic` ([README](./plugins/engineering-workflow/README.md)). |
 | `cognitive-persistence` (v1.6.0) | Plugin | `🟢 Completato` | Architettura 3+1, Kanban remoto, auto-distillazione skill `L1..L3` in `/memory-sync` e kit vocale ([README](./plugins/cognitive-persistence/README.md)). |
 | `proactive-mentorship` (v1.3.0) | Plugin | `🟢 Completato` | Revisione preventiva prompt (`NOTE-003`), zero telemetria fittizia Cloud e discovery (`session-miner.mjs`). |
-| `skill-governance` | Plugin | `🟢 Completato` | Two-phase token model, audit dimensionale (A-F) e `skill-collision-check` ([README](./plugins/skill-governance/README.md)). |
+| `skill-governance` | Plugin | `🟢 Completato` | Two-phase token model, audit A-F e `skill-collision-check` automatico su `.checksum` ([README](./plugins/skill-governance/README.md)). |
 | `telemetry-analytics` (v2.1.0) | Plugin | `🟢 Completato` | Backfill Desktop/Cloud (`39` sessioni), token per prompt (footer 3 valori con Contesto + dashboard) ed ETA ([README](./plugins/telemetry-analytics/README.md)). |
 | `code-inspector` | Plugin | `🟢 Completato` | Modello IPO Esteso, `/how-its-made`, widget `<agent-embed>` dual-tab e sezioni `<details>` ([README](./plugins/code-inspector/README.md)). |
 | `skizzo` (v1.7.0) | Plugin | `🟢 Completato` | Orchestrazione `2..4` domini via LLM, `Auto-Skizzo Silente` e regex universali anti-hardcoding ([README](./plugins/skizzo/README.md)). |
@@ -40,7 +40,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `mapek` (v1.1.0) | Plugin | `🟢 Completato` | Supervisore Desktop/Cloud, Agenti `L2c`, Mastery EMA e riconciliazione anti-oscillazione (`pruneCooldownDays: 60`) ([README](./plugins/mapek/README.md)). |
 | `adaptive-router` (v1.4.0) | Plugin | `🟢 Completato` | LUT 6 archetipi Gemini/Claude 5.5, routing `PreToolUse` subagent/swarm e fallback quote `0%` ([README](./plugins/adaptive-router/README.md)). |
 | `starter-plugin` | Template | `🟢 Completato` | Blueprint standard per nuovi plugin con manifest SemVer valido ([README](./templates/starter-plugin/README.md)). |
-| Validatore statico (`scripts/validate.mjs`) | Tooling | `🟢 Completato` | Verifica manifest, SemVer, regole, frontmatter skill, igiene Markdown/LaTeX e tetti righe dei 4 file cognitivi. |
+| Validatore statico (`scripts/validate.mjs`) | Tooling | `🟢 Completato` | Parser JSONC URI-safe, drift su `27` file built-in, subagent `browser`, igiene Markdown e tetti dei 4 file cognitivi. |
 | Sync fisico globale (`scripts/sync-to-global.mjs`) | Tooling | `🟢 Completato` | Sincronizza plugin/skill, `config.json` e bootstrap Cloud permanente `~/.gemini/GEMINI.md` su `/shared/user/.gemini`. |
 | Meta-skill `install-plugin` & `validate-plugins` | Tooling | `🟢 Completato` | Installazione guidata con audit collisioni e validazione interattiva (`.agents/skills/`). |
 | Posizionamento Agentic Harness (`README.md`) | Docs | `🟢 Completato` | Documentazione ecosistema, bonifica zero-emoji e allineamento triade cognitiva. |

@@ -11,9 +11,11 @@
  */
 
 import { readFileSync, existsSync, readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import http from 'node:http';
 import https from 'node:https';
 import { execSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 function getHomeDir() {
   return process.env.USERPROFILE || process.env.HOME || '';
@@ -162,6 +164,81 @@ async function fetchCsrfToken(port) {
   });
 }
 
+export async function updateConversationViaOfficialApi(lsAddress, csrf, conversationId, title) {
+  return new Promise((resolvePromise, reject) => {
+    const rawAddr = String(lsAddress || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    let hostname = '';
+    let portStr = '';
+    if (rawAddr.startsWith('[')) {
+      const closeBracket = rawAddr.indexOf(']');
+      if (closeBracket <= 1 || rawAddr[closeBracket + 1] !== ':') {
+        reject(new Error(`Formato IPv6 non valido in ANTIGRAVITY_LS_ADDRESS: '${lsAddress}'`));
+        return;
+      }
+      hostname = rawAddr.slice(1, closeBracket).trim();
+      portStr = rawAddr.slice(closeBracket + 2).trim();
+    } else {
+      const firstColon = rawAddr.indexOf(':');
+      const lastColon = rawAddr.lastIndexOf(':');
+      if (!rawAddr || firstColon <= 0 || firstColon !== lastColon) {
+        reject(new Error(`ANTIGRAVITY_LS_ADDRESS non valido: '${lsAddress}'`));
+        return;
+      }
+      hostname = rawAddr.slice(0, firstColon).trim();
+      portStr = rawAddr.slice(firstColon + 1).trim();
+    }
+
+    const port = /^\d+$/.test(portStr) ? parseInt(portStr, 10) : NaN;
+    if (!hostname || isNaN(port) || port < 1 || port > 65535) {
+      reject(new Error(`Porta o host non validi in ANTIGRAVITY_LS_ADDRESS: '${lsAddress}'`));
+      return;
+    }
+
+    const payload = JSON.stringify({
+      conversationId,
+      annotations: {
+        title
+      }
+    });
+
+    const req = http.request(
+      {
+        hostname,
+        port,
+        path: '/product.v1.ConversationService/UpdateConversation',
+        method: 'POST',
+        timeout: 5000,
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+          'Content-Length': Buffer.byteLength(payload)
+        }
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          if (res.statusCode === 200) {
+            resolvePromise(data);
+          } else {
+            reject(new Error(`ConversationService/UpdateConversation fallita (${res.statusCode}): ${data}`));
+          }
+        });
+      }
+    );
+
+    req.on('error', (err) => reject(new Error(`Errore HTTP ConversationService: ${err.message}`)));
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Timeout durante ConversationService/UpdateConversation'));
+    });
+
+    req.write(payload);
+    req.end();
+  });
+}
+
 async function updateConversationTitle(port, csrf, conversationId, title) {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify({
@@ -236,10 +313,23 @@ async function run() {
     process.exit(1);
   }
 
+  const officialLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const officialCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  let officialApiError = null;
+  if (!portArg && officialLsAddr && officialCsrf) {
+    try {
+      await updateConversationViaOfficialApi(officialLsAddr, officialCsrf, targetId, title.trim());
+      console.log(`[OK] Titolo della sessione "${targetId}" aggiornato a: "${title.trim()}"`);
+      return;
+    } catch (err) {
+      officialApiError = err;
+    }
+  }
+
   const port = findLsPort(portArg);
   if (!port) {
     const cloudBrainDir = join(getHomeDir(), '.gemini', 'jetski', 'brain');
-    if (process.env.ANTIGRAVITY_CONVERSATION_ID || existsSync(cloudBrainDir)) {
+    if (!officialLsAddr && existsSync(cloudBrainDir)) {
       try {
         const metaDir = join(cloudBrainDir, targetId);
         mkdirSync(metaDir, { recursive: true });
@@ -254,17 +344,38 @@ async function run() {
       console.log(`[OK] Titolo della sessione Cloud "${targetId}" registrato a: "${title.trim()}"`);
       return;
     }
+    if (officialApiError) {
+      console.error(
+        `Errore: chiamata ConversationService fallita (${officialApiError.message}) e nessuna porta LanguageServerService attiva rilevata.`
+      );
+      process.exit(1);
+    }
     console.error('Errore: impossibile rilevare la porta di ascolto di Antigravity Language Server.');
     process.exit(1);
   }
 
-  const csrf = await fetchCsrfToken(port);
-  await updateConversationTitle(port, csrf, targetId, title.trim());
+  try {
+    const csrf = await fetchCsrfToken(port);
+    await updateConversationTitle(port, csrf, targetId, title.trim());
+  } catch (legacyErr) {
+    if (officialApiError) {
+      throw new Error(
+        `ConversationService (${officialApiError.message}) + fallback legacy (${legacyErr.message})`
+      );
+    }
+    throw legacyErr;
+  }
 
   console.log(`[OK] Titolo della sessione "${targetId}" aggiornato a: "${title.trim()}"`);
 }
 
-run().catch((err) => {
-  console.error(`[ERRORE] ${err.message}`);
-  process.exit(1);
-});
+const isMain =
+  Boolean(process.argv[1]) &&
+  import.meta.url.replace(/\\/g, '/') === pathToFileURL(resolve(process.argv[1])).href.replace(/\\/g, '/');
+
+if (isMain) {
+  run().catch((err) => {
+    console.error(`[ERRORE] ${err.message}`);
+    process.exit(1);
+  });
+}

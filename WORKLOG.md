@@ -14,6 +14,15 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-10 — Guardiano Automatico Collisioni Post-Update (`validate.mjs` + `router-pre-hook.mjs`), Fix `PreToolUse` `allow` & API `ConversationService`
+- **Tipo**: Guardia Collisioni `L3`, Parser JSONC URI-Safe, Conformità Contratto `PreToolUse` & Fast-Path RPC (`scripts/`, `adaptive-router`, `skill-governance`, `cognitive-persistence`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-10_post-update-collision-watchdog-jsonc-and-conversations-api.md`](./.agents/worklog.d/2026-12-10_post-update-collision-watchdog-jsonc-and-conversations-api.md)
+- **Sintesi**:
+  - Sostituito `stripJsonComments` in [`scripts/validate.mjs`](./scripts/validate.mjs) con parser JSONC string-aware (preservando `"sidecar://"`/`"ui://"`), aggiunto `'browser'` a `BUILTIN_SUBAGENT_NAMES`, aggiornata [`builtin-baseline.json`](./scripts/builtin-baseline.json) a `27` file nativi e attivato `[SKILL-GOVERNANCE: POST_UPDATE_COLLISION_CHECK]` su drift `.checksum` in [`router-pre-hook.mjs`](./plugins/adaptive-router/scripts/router-pre-hook.mjs).
+  - Allineato il passthrough `PreToolUse` a `{"decision":"allow"}` per sbloccare `invoke_subagent` e integrato `ConversationService/UpdateConversation` (`[ipv6]:port` + guardia anti-falso-Cloud) in [`set-chat-title.mjs`](./plugins/cognitive-persistence/scripts/set-chat-title.mjs) (`193/193` test verdi, `2` round `Blind Diff Critic`, sync OK).
+
+---
+
 ## 2026-12-10 — Rilascio `adaptive-router` v1.3.0 -> v1.4.0 (LUT Claude, `PreToolUse` Subagent/Swarm & Fallback Quota) & Tetto 2-Round `Blind Diff Critic` (`engineering-workflow` v1.3.1)
 - **Tipo**: Routing Multi-Provider `L3`, Intercettazione `PreToolUse`, Failover Quote & Circuit Breaker Audit Cieco (`plugins/adaptive-router/`, `plugins/engineering-workflow/`)
 - **Dettagli**: [ADR `v1.3.0`](./.agents/worklog.d/2026-12-10_adaptive-router-v130-claude-lut-and-blind-critic-2round-cap.md) · [ADR `v1.4.0`](./.agents/worklog.d/2026-12-10_adaptive-router-v140-pretooluse-subagent-swarm-routing.md)

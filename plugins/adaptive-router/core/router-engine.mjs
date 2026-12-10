@@ -472,6 +472,15 @@ export function createDefaultCapabilityRegistry() {
       notifiedAtMs: null,
       notifiedConversationIds: []
     },
+    pendingBuiltinCollisionCheck: {
+      required: false,
+      previousChecksum: null,
+      currentChecksum: null,
+      detectedAtMs: null,
+      notifiedAtMs: null,
+      notifiedConversationIds: [],
+      lastVerifiedBaselineChecksum: null
+    },
     lutCalibration: {
       calibratedAtMs: null,
       sourceDocs: [],

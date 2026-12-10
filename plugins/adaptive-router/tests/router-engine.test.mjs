@@ -3809,4 +3809,193 @@ describe('Adaptive Model & Effort Router Engine', () => {
     }
   });
 
+  it('injects POST_UPDATE_COLLISION_CHECK once per conversation when .checksum drifts or builtin-baseline.json is stale, and auto-clears once baseline matches', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-collision-hook-'));
+    try {
+      const analyticsDir = join(tmpRoot, 'analytics');
+      const builtinDir = join(tmpRoot, 'builtin');
+      const repoDir = join(tmpRoot, 'repo');
+      mkdirSync(analyticsDir, { recursive: true });
+      mkdirSync(join(builtinDir, 'skills', 'agy-customizations', 'docs'), { recursive: true });
+      mkdirSync(join(repoDir, 'scripts'), { recursive: true });
+
+      writeFileSync(join(builtinDir, '.checksum'), 'builtin:v10', 'utf-8');
+      writeFileSync(
+        join(builtinDir, 'skills', 'agy-customizations', 'docs', 'hooks.md'),
+        '# Lifecycle Hooks\n### 4. `PreInvocation` Contract\nOutput: `injectSteps`.\n',
+        'utf-8'
+      );
+      writeFileSync(
+        join(repoDir, 'scripts', 'builtin-baseline.json'),
+        JSON.stringify({ checksum: 'builtin:v10', fileCount: 1, files: {} }),
+        'utf-8'
+      );
+      writeFileSync(
+        join(analyticsDir, 'plugin-sync-state.json'),
+        JSON.stringify({ repoRoot: repoDir }),
+        'utf-8'
+      );
+
+      const reg = createDefaultCapabilityRegistry();
+      probeBuiltinChecksumDrift(reg, builtinDir);
+      writeFileSync(join(analyticsDir, 'model-capabilities.json'), JSON.stringify(reg, null, 2), 'utf-8');
+
+      const env = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_BUILTIN_DIR: builtinDir
+      };
+
+      // Aligned baseline + unchanged checksum -> silent {}
+      const alignedOut = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-col-1',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'gemini-4-carbon-medium',
+            lastUserInput: 'esegui i test'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.deepEqual(alignedOut, {});
+
+      // Simulate Antigravity update (.checksum -> builtin:v11, while baseline is still builtin:v10)
+      writeFileSync(join(builtinDir, '.checksum'), 'builtin:v11', 'utf-8');
+
+      const driftTurn1 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-col-1',
+            invocationNum: 0,
+            initialNumSteps: 3,
+            modelName: 'gemini-4-carbon-medium',
+            lastUserInput: 'esegui i test'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(driftTurn1.injectSteps));
+      assert.ok(
+        driftTurn1.injectSteps.some((s) =>
+          String(s.systemMessage?.systemMessage || '').includes('[SKILL-GOVERNANCE: POST_UPDATE_COLLISION_CHECK]')
+        ),
+        `Expected POST_UPDATE_COLLISION_CHECK in injectSteps, got: ${JSON.stringify(driftTurn1)}`
+      );
+
+      // Turn 2 in same conversation stays silent
+      const driftTurn2 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-col-1',
+            invocationNum: 0,
+            initialNumSteps: 6,
+            modelName: 'gemini-4-carbon-medium',
+            lastUserInput: 'esegui i test'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.deepEqual(driftTurn2, {});
+
+      // Once builtin-baseline.json is refreshed to builtin:v11 (and roster synced), PRE_HOOK_SCRIPT on a new conversation auto-clears pendingBuiltinCollisionCheck without manual --ack-collision-check
+      writeFileSync(
+        join(repoDir, 'scripts', 'builtin-baseline.json'),
+        JSON.stringify({ checksum: 'builtin:v11', fileCount: 1, files: {} }),
+        'utf-8'
+      );
+      const swarmRefreshFile = join(tmpRoot, 'swarm-v11.json');
+      writeFileSync(
+        swarmRefreshFile,
+        JSON.stringify({
+          models: ['gemini-4-carbon-medium'],
+          display_names: { 'gemini-4-carbon-medium': 'Gemini 4 Carbon (Medium)' }
+        }),
+        'utf-8'
+      );
+      const calRefreshFile = join(tmpRoot, 'cal-v11.json');
+      writeFileSync(
+        calRefreshFile,
+        JSON.stringify({
+          sourceDocs: ['https://antigravity.google'],
+          calibratedFamilies: {
+            'Gemini 4 Carbon': {
+              roleClass: 'FRONTIER_HEAVYWEIGHT',
+              officialSummaryIt: 'Carbon calibrato'
+            }
+          }
+        }),
+        'utf-8'
+      );
+      execFileSync(
+        process.execPath,
+        [CLI_SCRIPT, '--sync-swarm-models', swarmRefreshFile, '--apply-calibration', calRefreshFile],
+        {
+          env,
+          encoding: 'utf-8'
+        }
+      );
+
+      const autoClearedConv = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-col-2',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'gemini-4-carbon-medium',
+            lastUserInput: 'esegui i test'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.deepEqual(autoClearedConv, {});
+
+      const regAutoCleared = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(regAutoCleared.pendingBuiltinCollisionCheck.required, false);
+      assert.equal(regAutoCleared.pendingBuiltinCollisionCheck.lastVerifiedBaselineChecksum, 'builtin:v11');
+
+      // Also exercise stale baseline detection when .checksum did NOT drift in the current turn (e.g. registry already at v12 while baseline lags at v11), then clear via --ack-collision-check
+      writeFileSync(join(builtinDir, '.checksum'), 'builtin:v12', 'utf-8');
+      const regAtV12 = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--status', '--json'], { env, encoding: 'utf-8' })
+      );
+      regAtV12.builtinChecksum = 'builtin:v12';
+      writeFileSync(join(analyticsDir, 'model-capabilities.json'), JSON.stringify(regAtV12, null, 2), 'utf-8');
+
+      const staleBaselineTurn = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-col-3',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'gemini-4-carbon-medium',
+            lastUserInput: 'esegui i test'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(
+        staleBaselineTurn.injectSteps.some((s) =>
+          String(s.systemMessage?.systemMessage || '').includes('[SKILL-GOVERNANCE: POST_UPDATE_COLLISION_CHECK]')
+        )
+      );
+
+      execFileSync(process.execPath, [CLI_SCRIPT, '--ack-collision-check'], { env, encoding: 'utf-8' });
+      const regAfterAck = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(regAfterAck.pendingBuiltinCollisionCheck.required, false);
+      assert.equal(regAfterAck.pendingBuiltinCollisionCheck.lastVerifiedBaselineChecksum, 'builtin:v12');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

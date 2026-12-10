@@ -102,6 +102,15 @@ export function loadCapabilityRegistry(analyticsDir) {
           ? parsed.pendingDocCalibration.notifiedConversationIds
           : []
       },
+      pendingBuiltinCollisionCheck: {
+        ...fallback.pendingBuiltinCollisionCheck,
+        ...(parsed.pendingBuiltinCollisionCheck || {}),
+        notifiedConversationIds: Array.isArray(
+          parsed.pendingBuiltinCollisionCheck?.notifiedConversationIds
+        )
+          ? parsed.pendingBuiltinCollisionCheck.notifiedConversationIds
+          : []
+      },
       lutCalibration: {
         ...fallback.lutCalibration,
         ...(parsed.lutCalibration || {}),
@@ -483,6 +492,24 @@ if (isDirectEntry) {
     saveCapabilityRegistry(reg);
   }
 
+  if (args.includes('--ack-collision-check')) {
+    const reg = loadCapabilityRegistry();
+    reg.pendingBuiltinCollisionCheck = {
+      ...(reg.pendingBuiltinCollisionCheck || {}),
+      required: false,
+      currentChecksum: reg.builtinChecksum || null,
+      notifiedAtMs: null,
+      notifiedConversationIds: [],
+      lastVerifiedBaselineChecksum: reg.builtinChecksum || null
+    };
+    saveCapabilityRegistry(reg);
+    if (!doLut && !doStatus && !doScan && promptIdx === -1) {
+      process.stdout.write(
+        `${JSON.stringify({ collisionCheckAcknowledged: true, checksum: reg.builtinChecksum }, null, 2)}\n`
+      );
+      process.exit(0);
+    }
+  }
 
   if (markExhaustedIdx !== -1) {
     const rawTarget =
@@ -733,6 +760,7 @@ if (isDirectEntry) {
             providerQuotaState: reg.providerQuotaState || {},
             pendingRosterRefresh: reg.pendingRosterRefresh,
             pendingDocCalibration: reg.pendingDocCalibration,
+            pendingBuiltinCollisionCheck: reg.pendingBuiltinCollisionCheck,
             lutCalibration: reg.lutCalibration,
             preToolSubagentRouting: {
               enabled: true,

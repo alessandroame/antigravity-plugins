@@ -52,7 +52,7 @@ Scan all skill directories across Antigravity's precedence tiers (`Workspace > P
    ```bash
    node scripts/validate.mjs --all --report-builtin-overlaps
    ```
-   Compares `rules/AGENTS.md`, `SKILL.md`, and `references/*.md` against the 19 built-in files (`scripts/builtin-baseline.json`), distinguishing **Explicit Delegation** (valid), **Boilerplate Duplication (`P1`)**, and **Normative Contradiction (`P0`)**. After verifying an Antigravity update, refresh the baseline via:
+   Compares `rules/AGENTS.md`, `SKILL.md`, `agents/*.md`, and `references/*.md` against all tracked built-in files (`scripts/builtin-baseline.json`), distinguishing **Explicit Delegation** (valid), **Boilerplate Duplication (`P1`)**, and **Normative Contradiction (`P0`)**. Triggered automatically via `[SKILL-GOVERNANCE: POST_UPDATE_COLLISION_CHECK]` whenever `.checksum` drifts in `router-pre-hook.mjs`. After verifying an Antigravity update, refresh the baseline (which also clears `pendingBuiltinCollisionCheck`) via:
    ```bash
    node scripts/validate.mjs --update-builtin-baseline
    ```

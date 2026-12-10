@@ -456,10 +456,14 @@ async function main() {
     );
 
     if (isTurnStart) {
+      let syncRepoRoot = null;
       const syncStatePath = join(analyticsDir, 'plugin-sync-state.json');
       if (existsSync(syncStatePath)) {
         try {
           const syncState = JSON.parse(readFileSync(syncStatePath, 'utf-8'));
+          if (typeof syncState?.repoRoot === 'string' && syncState.repoRoot.trim()) {
+            syncRepoRoot = syncState.repoRoot.trim();
+          }
           const notice = syncState?.pendingUpdateNotice;
           if (notice && !notice.notifiedAtMs && notice.toSha) {
             notice.notifiedAtMs = Date.now();
@@ -487,8 +491,12 @@ async function main() {
       }
 
       let registryDirty = false;
-      const hadPrevChecksum = Boolean(registry.builtinChecksum);
+      const prevBuiltinChecksum = registry.builtinChecksum || null;
+      const hadPrevChecksum = Boolean(prevBuiltinChecksum);
       const drift = probeBuiltinChecksumDrift(registry);
+      const baselineFile = syncRepoRoot ? join(syncRepoRoot, 'scripts', 'builtin-baseline.json') : null;
+      const hasTrackedBaseline = Boolean(baselineFile && existsSync(baselineFile));
+
       if (drift.drifted) {
         registryDirty = true;
         if (hadPrevChecksum) {
@@ -498,6 +506,57 @@ async function main() {
             notifiedAtMs: null,
             notifiedConversationIds: []
           };
+          if (hasTrackedBaseline) {
+            registry.pendingBuiltinCollisionCheck = {
+              required: true,
+              previousChecksum: prevBuiltinChecksum,
+              currentChecksum: drift.checksum || registry.builtinChecksum || null,
+              detectedAtMs: Date.now(),
+              notifiedAtMs: null,
+              notifiedConversationIds: [],
+              lastVerifiedBaselineChecksum:
+                registry.pendingBuiltinCollisionCheck?.lastVerifiedBaselineChecksum || null
+            };
+          }
+        }
+      }
+
+      if (
+        hasTrackedBaseline &&
+        registry.builtinChecksum &&
+        registry.pendingBuiltinCollisionCheck?.lastVerifiedBaselineChecksum !== registry.builtinChecksum
+      ) {
+        try {
+          const baselineObj = JSON.parse(readFileSync(baselineFile, 'utf-8'));
+          const baseChecksum = typeof baselineObj?.checksum === 'string' ? baselineObj.checksum.trim() : '';
+          if (baseChecksum === registry.builtinChecksum) {
+            registry.pendingBuiltinCollisionCheck = {
+              ...(registry.pendingBuiltinCollisionCheck || {}),
+              required: false,
+              currentChecksum: registry.builtinChecksum,
+              notifiedAtMs: null,
+              notifiedConversationIds: [],
+              lastVerifiedBaselineChecksum: registry.builtinChecksum
+            };
+            registryDirty = true;
+          } else if (
+            baseChecksum &&
+            !registry.pendingBuiltinCollisionCheck?.required &&
+            registry.pendingBuiltinCollisionCheck?.currentChecksum !== registry.builtinChecksum
+          ) {
+            registry.pendingBuiltinCollisionCheck = {
+              required: true,
+              previousChecksum: baseChecksum,
+              currentChecksum: registry.builtinChecksum,
+              detectedAtMs: Date.now(),
+              notifiedAtMs: null,
+              notifiedConversationIds: [],
+              lastVerifiedBaselineChecksum: baseChecksum
+            };
+            registryDirty = true;
+          }
+        } catch {
+          // Ignore unreadable baseline inside critical pre-hook path
         }
       }
 
@@ -596,7 +655,13 @@ async function main() {
           !isPendingNotifiedForConv(registry.pendingDocCalibration, convId)
       );
 
-      if (needsRosterRefresh || needsDocCalibration) {
+      const needsCollisionCheck = Boolean(
+        hasTrackedBaseline &&
+          registry.pendingBuiltinCollisionCheck?.required &&
+          !isPendingNotifiedForConv(registry.pendingBuiltinCollisionCheck, convId)
+      );
+
+      if (needsRosterRefresh || needsDocCalibration || needsCollisionCheck) {
         const nowMs = Date.now();
         if (needsRosterRefresh && registry.pendingRosterRefresh) {
           markPendingNotified(registry.pendingRosterRefresh, convId, nowMs);
@@ -604,13 +669,30 @@ async function main() {
         if (needsDocCalibration && registry.pendingDocCalibration) {
           markPendingNotified(registry.pendingDocCalibration, convId, nowMs);
         }
+        if (needsCollisionCheck && registry.pendingBuiltinCollisionCheck) {
+          markPendingNotified(registry.pendingBuiltinCollisionCheck, convId, nowMs);
+        }
         registryDirty = true;
-        const uncalLabel =
-          (registry.pendingDocCalibration?.uncalibratedFamilies || []).join(', ') ||
-          'aggiornamento roster modelli';
+
+        const msgParts = [];
+        if (needsRosterRefresh || needsDocCalibration) {
+          const uncalLabel =
+            (registry.pendingDocCalibration?.uncalibratedFamilies || []).join(', ') ||
+            'aggiornamento roster modelli';
+          msgParts.push(
+            `[ADAPTIVE-ROUTER: CALIBRATE_MODEL_ROSTER_ONCE] Model roster changed or contains uncalibrated UI families (${uncalLabel}). Perform a one-time LUT calibration: (1) call swarm{action:"models"} and pass its JSON to 'model-router.mjs --sync-swarm-models', (2) consult official documentation (gemini_search_docs / search_web on antigravity.google, blog.google, or anthropic.com) ONCE for any uncalibrated Gemini or Claude family, and (3) save calibrated roles and R1..R6 targets via 'model-router.mjs --apply-calibration'.`
+          );
+        }
+        if (needsCollisionCheck) {
+          const targetScript = join(syncRepoRoot, 'scripts', 'validate.mjs').replace(/\\/g, '/');
+          msgParts.push(
+            `[SKILL-GOVERNANCE: POST_UPDATE_COLLISION_CHECK] Antigravity built-in skills/docs updated (.checksum changed). Run 'node "${targetScript}" --all --report-builtin-overlaps' to inspect all plugins against new or modified built-ins, report any P0/P1 overlap in plain Italian, and after verification refresh the baseline via 'node "${targetScript}" --update-builtin-baseline'.`
+          );
+        }
+
         injectSteps.push({
           systemMessage: {
-            systemMessage: `[ADAPTIVE-ROUTER: CALIBRATE_MODEL_ROSTER_ONCE] Model roster changed or contains uncalibrated UI families (${uncalLabel}). Perform a one-time LUT calibration: (1) call swarm{action:"models"} and pass its JSON to 'model-router.mjs --sync-swarm-models', (2) consult official documentation (gemini_search_docs / search_web on antigravity.google, blog.google, or anthropic.com) ONCE for any uncalibrated Gemini or Claude family, and (3) save calibrated roles and R1..R6 targets via 'model-router.mjs --apply-calibration'.`
+            systemMessage: msgParts.join('\n')
           }
         });
       }

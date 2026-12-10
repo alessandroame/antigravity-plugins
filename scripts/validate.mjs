@@ -40,7 +40,7 @@ function loadBuiltinSkillNames() {
 }
 
 const BUILTIN_SKILL_NAMES = loadBuiltinSkillNames();
-const BUILTIN_SUBAGENT_NAMES = new Set(['self', 'research', 'image-generator']);
+const BUILTIN_SUBAGENT_NAMES = new Set(['self', 'research', 'browser', 'image-generator']);
 
 const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'name',
@@ -85,7 +85,7 @@ const BUILTIN_BOILERPLATE_SIGNATURES = [
 ];
 
 const CONCEPT_ALLOWLIST_RX =
-  /^(?:\/[a-z][a-z0-9-]+|<agent-embed>|UserFacing|TimerCondition|WaitMsBeforeAsync|Reactive Wakeup|PreInvocation|PostInvocation|PreToolUse|PostToolUse|SessionStart|Stop|ephemeralMessage|systemMessage|defaultRulesBudget|tailwindcss\.min\.js|--card|--foreground|--muted-foreground|--border|--primary|bg-transparent|min-h-screen|h-screen|100vh|100dvh|hooks\.json|mcp_config\.json|plugin\.json|skills\.json|plugins\.json|sidecar\.json|CRON_TZ|access_grants|run_workflow|trajectory|Streamable HTTP|customization:\/\/|sidecar:\/\/|generative_ui|agy-customizations|antigravity-guide|automation|migrate-workflows|permissioned-github|ui-plugin-navigation)$/i;
+  /^(?:\/[a-z][a-z0-9-]+|<agent-embed>|UserFacing|TimerCondition|WaitMsBeforeAsync|Reactive Wakeup|PreInvocation|PostInvocation|PreToolUse|PostToolUse|SessionStart|Stop|ephemeralMessage|systemMessage|overwriteResult|continuationActive|defaultRulesBudget|tailwindcss\.min\.js|--card|--foreground|--muted-foreground|--border|--primary|bg-transparent|min-h-screen|h-screen|100vh|100dvh|hooks\.json|mcp_config\.json|plugin\.json|skills\.json|plugins\.json|sidecar\.json|CRON_TZ|access_grants|run_workflow|trajectory|Streamable HTTP|ConversationService|ANTIGRAVITY_LS_ADDRESS|ANTIGRAVITY_CSRF_TOKEN|ANTIGRAVITY_CONVERSATION_ID|customization:\/\/|sidecar:\/\/|ui:\/\/|generative_ui|agy-customizations|antigravity-guide|automation|conversations|mcp-app-development|migrate-agent-settings|migrate-workflows|permissioned-github|ui-plugin-navigation)$/i;
 
 export function extractTechnicalConcepts(markdown) {
   const concepts = new Set();
@@ -117,6 +117,8 @@ export function extractTechnicalConcepts(markdown) {
     /\bagy-customizations\b/g,
     /\bantigravity-guide\b/g,
     /\bStreamable HTTP\b/gi,
+    /\bConversationService\b/g,
+    /\bANTIGRAVITY_(?:LS_ADDRESS|CSRF_TOKEN|CONVERSATION_ID)\b/g,
     /\brun_workflow\b/g,
     /\bworkspace="branch"\b/g
   ];
@@ -218,11 +220,93 @@ export function validateHybridLanguageStandard(content, relPath) {
   return errors;
 }
 
-function stripJsonComments(text) {
-  return text.replace(/^\uFEFF/, '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+export function stripJsonComments(text) {
+  if (typeof text !== 'string') return '';
+  const src = text.replace(/^\uFEFF/, '');
+  let out = '';
+  let inString = false;
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) {
+        out += src[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  let cleaned = '';
+  inString = false;
+  for (let j = 0; j < out.length; j++) {
+    const c = out[j];
+    if (inString) {
+      cleaned += c;
+      if (c === '\\' && j + 1 < out.length) {
+        cleaned += out[j + 1];
+        j += 1;
+        continue;
+      }
+      if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      cleaned += c;
+      continue;
+    }
+    if (c === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k += 1;
+      if (out[k] === '}' || out[k] === ']') {
+        continue;
+      }
+    }
+    cleaned += c;
+  }
+
+  return cleaned;
 }
 
-function parseJsonSafe(filePath) {
+export function parseJsonSafe(filePath) {
   try {
     const raw = readFileSync(filePath, 'utf-8');
     const clean = stripJsonComments(raw);
@@ -699,7 +783,10 @@ export function validatePlugin(pluginDir, existingNames = new Set(), seenSkillNa
 }
 
 export function buildBuiltinSnapshot(customBuiltinRoot) {
-  const builtinBase = customBuiltinRoot || join(homedir(), '.gemini', 'antigravity', 'builtin');
+  const builtinBase =
+    customBuiltinRoot ||
+    (process.env.ANTIGRAVITY_BUILTIN_DIR ? resolve(process.env.ANTIGRAVITY_BUILTIN_DIR) : null) ||
+    join(homedir(), '.gemini', 'antigravity', 'builtin');
   const skillsRoot = join(builtinBase, 'skills');
   if (!existsSync(skillsRoot)) return null;
 
@@ -760,8 +847,12 @@ export function inspectBuiltinEvolution(pluginResults, baselinePath, customBuilt
 
   const driftWarnings = [];
   if (baselinePath && existsSync(baselinePath)) {
-    const { data: baseline } = parseJsonSafe(baselinePath);
-    if (baseline && baseline.files) {
+    const { data: baseline, error: baselineErr } = parseJsonSafe(baselinePath);
+    if (baselineErr || !baseline || typeof baseline.files !== 'object' || baseline.files === null) {
+      driftWarnings.push(
+        `[POST-UPDATE ANTIGRAVITY] Baseline built-in '${baselinePath}' illeggibile o corrotta (${baselineErr || 'struttura files mancante'}). Verifica e rigenera con: node scripts/validate.mjs --update-builtin-baseline`
+      );
+    } else {
       for (const [bFile, bMeta] of Object.entries(current.files)) {
         const prev = baseline.files[bFile];
         const coupled = couplingMatrix.find((c) => c.builtinFile === bFile)?.coupledPlugins || [];
@@ -772,7 +863,7 @@ export function inspectBuiltinEvolution(pluginResults, baselinePath, customBuilt
 
         if (!prev) {
           driftWarnings.push(
-            `[POST-UPDATE ANTIGRAVITY] Nuovo file built-in rilevato: '${bFile}' (concetti: ${bMeta.concepts.slice(0, 6).join(', ')}) -> Plugin accoppiati nel contenuto: ${coupledSummary}. Riallinea dopo verifica con: node scripts/validate.mjs --update-builtin-baseline`
+            `[POST-UPDATE ANTIGRAVITY] Nuovo file built-in rilevato: '${bFile}' (concetti: ${bMeta.concepts.slice(0, 6).join(', ') || 'nessuno'}) -> Plugin accoppiati nel contenuto: ${coupledSummary}. Riallinea dopo verifica con: node scripts/validate.mjs --update-builtin-baseline`
           );
         } else if (prev.sha256 !== bMeta.sha256) {
           const prevHeadings = new Set(prev.headings || []);
@@ -781,6 +872,14 @@ export function inspectBuiltinEvolution(pluginResults, baselinePath, customBuilt
           const addedConcepts = bMeta.concepts.filter((c) => !prevConcepts.has(c));
           driftWarnings.push(
             `[POST-UPDATE ANTIGRAVITY] Contenuto built-in modificato in '${bFile}' (nuove sezioni: ${addedHeadings.join(' | ') || 'nessuna'}; nuovi concetti: ${addedConcepts.join(', ') || 'nessuno'}) -> Verifica i tuoi plugin accoppiati: ${coupledSummary}. Aggiorna baseline con: node scripts/validate.mjs --update-builtin-baseline`
+          );
+        }
+      }
+
+      for (const [oldFile, oldMeta] of Object.entries(baseline.files)) {
+        if (!current.files[oldFile]) {
+          driftWarnings.push(
+            `[POST-UPDATE ANTIGRAVITY] File built-in rimosso: '${oldFile}' (concetti precedenti: ${(oldMeta?.concepts || []).slice(0, 6).join(', ') || 'nessuno'}) -> Verifica eventuali deleghe orfane e aggiorna baseline con: node scripts/validate.mjs --update-builtin-baseline`
           );
         }
       }
@@ -803,6 +902,24 @@ function main() {
       process.exit(1);
     }
     writeFileSync(baselinePath, JSON.stringify(snap, null, 2) + '\n', 'utf-8');
+    const analyticsDir = process.env.ANTIGRAVITY_ANALYTICS_DIR
+      ? resolve(process.env.ANTIGRAVITY_ANALYTICS_DIR)
+      : join(homedir(), '.gemini', 'antigravity', 'analytics');
+    const capPath = join(analyticsDir, 'model-capabilities.json');
+    if (existsSync(capPath)) {
+      const { data: capObj } = parseJsonSafe(capPath);
+      if (capObj && typeof capObj === 'object') {
+        capObj.pendingBuiltinCollisionCheck = {
+          ...(capObj.pendingBuiltinCollisionCheck || {}),
+          required: false,
+          currentChecksum: snap.checksum || capObj.builtinChecksum || null,
+          notifiedAtMs: null,
+          notifiedConversationIds: [],
+          lastVerifiedBaselineChecksum: snap.checksum || capObj.builtinChecksum || null
+        };
+        writeFileSync(capPath, JSON.stringify(capObj, null, 2) + '\n', 'utf-8');
+      }
+    }
     console.log(`Baseline built-in aggiornata (${snap.fileCount} file tracciati in scripts/builtin-baseline.json).`);
     if (!args.includes('--all') && !args.includes('--report-builtin-overlaps')) {
       process.exit(0);
@@ -890,7 +1007,7 @@ function main() {
     }
 
     if (args.includes('--report-builtin-overlaps') && evo.available) {
-      console.log('\nMatrice di Accoppiamento Contenuto (Built-in 19 File <-> Plugin Utente)\n' + '-'.repeat(70));
+      console.log(`\nMatrice di Accoppiamento Contenuto (Built-in ${evo.current.fileCount} File <-> Plugin Utente)\n` + '-'.repeat(70));
       for (const item of evo.couplingMatrix) {
         const list = item.coupledPlugins
           .map((cp) => `${cp.plugin} (${cp.shared.join(', ')})`)
