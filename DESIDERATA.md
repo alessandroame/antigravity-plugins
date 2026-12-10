@@ -38,7 +38,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `human-governor` (v1.0.0) | Plugin | `🟢 Completato` | Guardia WIP (max 2), anti-thrashing, coprifuoco 22:30-07:00, hook `PreInvocation` e `/focus-audit` ([README](./plugins/human-governor/README.md)). |
 | `pattern-harvester` (v1.1.0) | Plugin | `🟢 Completato` | Mining periodico multi-brain Desktop/Cloud con filtro anti-placeholder `task:*.log` ([README](./plugins/pattern-harvester/README.md)). |
 | `mapek` (v1.1.0) | Plugin | `🟢 Completato` | Supervisore Desktop/Cloud, Agenti `L2c`, Mastery EMA e riconciliazione anti-oscillazione (`pruneCooldownDays: 60`) ([README](./plugins/mapek/README.md)). |
-| `adaptive-router` (v1.3.0) | Plugin | `🟢 Completato` | LUT 6 archetipi multi-provider (Gemini/Claude 5.5), fallback automatico quote `0%` e banner 0-token ([README](./plugins/adaptive-router/README.md)). |
+| `adaptive-router` (v1.4.0) | Plugin | `🟢 Completato` | LUT 6 archetipi Gemini/Claude 5.5, routing `PreToolUse` subagent/swarm e fallback quote `0%` ([README](./plugins/adaptive-router/README.md)). |
 | `starter-plugin` | Template | `🟢 Completato` | Blueprint standard per nuovi plugin con manifest SemVer valido ([README](./templates/starter-plugin/README.md)). |
 | Validatore statico (`scripts/validate.mjs`) | Tooling | `🟢 Completato` | Verifica manifest, SemVer, regole, frontmatter skill, igiene Markdown/LaTeX e tetti righe dei 4 file cognitivi. |
 | Sync fisico globale (`scripts/sync-to-global.mjs`) | Tooling | `🟢 Completato` | Sincronizza plugin/skill, `config.json` e bootstrap Cloud permanente `~/.gemini/GEMINI.md` su `/shared/user/.gemini`. |

@@ -14,11 +14,12 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
-## 2026-12-10 — Rilascio `adaptive-router` v1.3.0 (LUT Claude + Fallback Quota) & Tetto 2-Round `Blind Diff Critic` (`engineering-workflow` v1.3.1)
-- **Tipo**: Routing Multi-Provider `L3`, Failover Quote `PreInvocation`/`Stop` & Circuit Breaker Audit Cieco (`plugins/adaptive-router/`, `plugins/engineering-workflow/`)
-- **Dettagli**: [`.agents/worklog.d/2026-12-10_adaptive-router-v130-claude-lut-and-blind-critic-2round-cap.md`](./.agents/worklog.d/2026-12-10_adaptive-router-v130-claude-lut-and-blind-critic-2round-cap.md)
+## 2026-12-10 — Rilascio `adaptive-router` v1.3.0 -> v1.4.0 (LUT Claude, `PreToolUse` Subagent/Swarm & Fallback Quota) & Tetto 2-Round `Blind Diff Critic` (`engineering-workflow` v1.3.1)
+- **Tipo**: Routing Multi-Provider `L3`, Intercettazione `PreToolUse`, Failover Quote & Circuit Breaker Audit Cieco (`plugins/adaptive-router/`, `plugins/engineering-workflow/`)
+- **Dettagli**: [ADR `v1.3.0`](./.agents/worklog.d/2026-12-10_adaptive-router-v130-claude-lut-and-blind-critic-2round-cap.md) · [ADR `v1.4.0`](./.agents/worklog.d/2026-12-10_adaptive-router-v140-pretooluse-subagent-swarm-routing.md)
 - **Sintesi**:
-  - Integrati `Claude Opus/Sonnet 5.5` nella LUT `R1..R6` (`providerFilter: 'all'`, failover bidirezionale `Gemini <-> Claude` su `429`/quote eterogenee, `Model: 'inherit'` su pool Gemini `0%`) e imposto `MAX_BLIND_AUDIT_ROUNDS_PER_TURN = 2` con anti-reroll e pulizia `manage_subagents` `kill`/`kill_all` in [`review-guard-engine.mjs`](./plugins/engineering-workflow/core/review-guard-engine.mjs) e [`delivery-gate-hook.mjs`](./plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) (`188/188` test verdi, sync OK).
+  - Integrati `Claude Opus/Sonnet 5.5` nella LUT `R1..R6` (`providerFilter: 'all'`, failover `Gemini <-> Claude` su `429`/quote eterogenee) e introdotto [`router-pre-tool-hook.mjs`](./plugins/adaptive-router/scripts/router-pre-tool-hook.mjs) (`PreToolUse` su `invoke_subagent|swarm`) con `detectOrchestratorContext` su `Orchestrator`/`exit_plan_mode`, routing worker non-Orchestrator, step-down tier parziali e soppressione falsi banner `Carbon -> Hydrogen`.
+  - Imposto `MAX_BLIND_AUDIT_ROUNDS_PER_TURN = 2` con anti-reroll e pulizia `manage_subagents` `kill`/`kill_all` in [`review-guard-engine.mjs`](./plugins/engineering-workflow/core/review-guard-engine.mjs) e [`delivery-gate-hook.mjs`](./plugins/engineering-workflow/scripts/delivery-gate-hook.mjs) (suite `adaptive-router` `26/26` su snapshot isolato + `npm test` `193/193`, sync OK).
 
 ---
 
