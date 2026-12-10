@@ -27,7 +27,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `engineering-sobriety` (v1.1.0) | Plugin | `🟢 Completato` | Anti-hype, zero calchi, `anti-ricettoni` algebrico/comportamentale (`L3`), `L2c` e pre-hook ([README](./plugins/engineering-sobriety/README.md)). |
 | `laws-of-ux` (v1.1.0) | Plugin | `🟢 Completato` | 30 leggi UX, Budget 60/40, Gerarchia 3s, Ricevuta Visiva a 4 Misure e `ux-outdoor-and-field-ergonomics` ([README](./plugins/laws-of-ux/README.md)). |
 | `execution-guard` | Plugin | `🟢 Completato` | Watchdog anti-freeze, circuit breaker, timeout script e guardia mock API ([README](./plugins/execution-guard/README.md)). |
-| `engineering-workflow` (v1.3.0) | Plugin | `🟢 Completato` | Git chirurgico, C#/xUnit, diff < 80ms, test asincroni/paralleli, `args.Edits` e gate `Stop` a 2 stadi ([README](./plugins/engineering-workflow/README.md)). |
+| `engineering-workflow` (v1.3.1) | Plugin | `🟢 Completato` | Git chirurgico, C#/xUnit, diff < 80ms, gate `Stop` 2 stadi e tetto 2-round `Blind Diff Critic` ([README](./plugins/engineering-workflow/README.md)). |
 | `cognitive-persistence` (v1.6.0) | Plugin | `🟢 Completato` | Architettura 3+1, Kanban remoto, auto-distillazione skill `L1..L3` in `/memory-sync` e kit vocale ([README](./plugins/cognitive-persistence/README.md)). |
 | `proactive-mentorship` (v1.3.0) | Plugin | `🟢 Completato` | Revisione preventiva prompt (`NOTE-003`), zero telemetria fittizia Cloud e discovery (`session-miner.mjs`). |
 | `skill-governance` | Plugin | `🟢 Completato` | Two-phase token model, audit dimensionale (A-F) e `skill-collision-check` ([README](./plugins/skill-governance/README.md)). |
@@ -38,7 +38,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 | `human-governor` (v1.0.0) | Plugin | `🟢 Completato` | Guardia WIP (max 2), anti-thrashing, coprifuoco 22:30-07:00, hook `PreInvocation` e `/focus-audit` ([README](./plugins/human-governor/README.md)). |
 | `pattern-harvester` (v1.1.0) | Plugin | `🟢 Completato` | Mining periodico multi-brain Desktop/Cloud con filtro anti-placeholder `task:*.log` ([README](./plugins/pattern-harvester/README.md)). |
 | `mapek` (v1.1.0) | Plugin | `🟢 Completato` | Supervisore Desktop/Cloud, Agenti `L2c`, Mastery EMA e riconciliazione anti-oscillazione (`pruneCooldownDays: 60`) ([README](./plugins/mapek/README.md)). |
-| `adaptive-router` (v1.2.0) | Plugin | `🟢 Completato` | LUT 6 archetipi, conferma 1-click subagent/UI, banner switch 0-token e calibrazione roster una tantum ([README](./plugins/adaptive-router/README.md)). |
+| `adaptive-router` (v1.3.0) | Plugin | `🟢 Completato` | LUT 6 archetipi multi-provider (Gemini/Claude 5.5), fallback automatico quote `0%` e banner 0-token ([README](./plugins/adaptive-router/README.md)). |
 | `starter-plugin` | Template | `🟢 Completato` | Blueprint standard per nuovi plugin con manifest SemVer valido ([README](./templates/starter-plugin/README.md)). |
 | Validatore statico (`scripts/validate.mjs`) | Tooling | `🟢 Completato` | Verifica manifest, SemVer, regole, frontmatter skill, igiene Markdown/LaTeX e tetti righe dei 4 file cognitivi. |
 | Sync fisico globale (`scripts/sync-to-global.mjs`) | Tooling | `🟢 Completato` | Sincronizza plugin/skill, `config.json` e bootstrap Cloud permanente `~/.gemini/GEMINI.md` su `/shared/user/.gemini`. |
