@@ -1,4 +1,4 @@
-# Adaptive Model, Mode & Multi-Provider LUT Router (`adaptive-router` v1.3.0)
+# Adaptive Model, Mode & Multi-Provider LUT Router (`adaptive-router` v1.4.0)
 
 Plugin autonomo per **Google Antigravity** che mappa ogni prompt su una **tabella LUT dinamica multi-provider a 6 archetipi (`R1..R6`)** abbinata alle famiglie **Gemini 4 / Orchestrator / Claude Opus 5.5 & Sonnet 5.5**, gestisce il **fallback automatico cross-provider su esaurimento quota** (`Gemini <-> Claude`), notifica istantaneamente i cambi modello in chat a `0` token e calibra **una tantum** i nuovi modelli sulla documentazione ufficiale.
 
@@ -25,14 +25,15 @@ Plugin autonomo per **Google Antigravity** che mappa ogni prompt su una **tabell
 
 ```text
 plugins/adaptive-router/
-├── plugin.json                        # Manifest SemVer 1.3.0
-├── hooks.json                         # Hook PreInvocation e Stop (< 5ms)
+├── plugin.json                        # Manifest SemVer 1.4.0
+├── hooks.json                         # Hook PreInvocation, PreToolUse e Stop (< 5ms)
 ├── README.md                          # Documentazione architetturale e LUT multi-provider
 ├── core/
-│   └── router-engine.mjs              # LUT 6 archetipi, pool quote Gemini/Claude e fallback cross-provider
+│   └── router-engine.mjs              # LUT 6 archetipi, pool quote Gemini/Claude, fallback e routing subagent
 ├── scripts/
 │   ├── model-router.mjs               # CLI (--lut, --status, --scan, --sync-swarm-models, --mark-quota-exhausted)
 │   ├── router-pre-hook.mjs            # Banner 0-token, preavviso/failover quota e guardia 1-click LUT
+│   ├── router-pre-tool-hook.mjs       # Intercettazione PreToolUse per dispatch subagent/swarm Orchestrator & Claude
 │   └── router-stop-hook.mjs           # Scoperta modelli, rilevamento errori 429/quota e watchdog .checksum
 ├── rules/
 │   └── AGENTS.md                      # Protocollo LUT multi-provider, fallback quota ed ereditarietà subagent

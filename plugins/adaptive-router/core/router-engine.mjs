@@ -669,9 +669,41 @@ export function inferModeCapability(modeName) {
   return { mappedTier: 'MEDIUM', effort: 'medium' };
 }
 
+const SUBAGENT_TIER_RANK_MAP = Object.freeze({
+  flash_lite: 'LOW',
+  flash: 'MEDIUM',
+  pro: 'HIGH'
+});
+
+const SUBAGENT_STEPDOWN_CHAIN = Object.freeze({
+  pro: ['pro', 'flash', 'flash_lite', 'inherit'],
+  flash: ['flash', 'flash_lite', 'inherit'],
+  flash_lite: ['flash_lite', 'flash', 'inherit']
+});
+
+function isGeminiSubagentTierHealthy(subTier, reg, pools) {
+  if (subTier === 'inherit') return true;
+  if (!pools?.gemini?.partiallyExhausted) return !pools?.gemini?.exhausted;
+  const targetCogTier = SUBAGENT_TIER_RANK_MAP[subTier];
+  if (!targetCogTier) return true;
+  const exhaustedSet = new Set((pools.gemini.exhaustedSlugs || []).map((s) => String(s).toLowerCase()));
+  const matchingSlugs = [];
+  for (const slug of Object.keys(reg.liveQuotas || {})) {
+    if (extractModelProvider(slug) !== 'gemini') continue;
+    if (isDynamicOrchestratorModel(slug, reg)) continue;
+    const label = reg.swarmDisplayNames?.[slug.toLowerCase()] || formatHumanModelLabel(slug);
+    if (inferModelCapability(label).tier === targetCogTier) {
+      matchingSlugs.push(slug.toLowerCase());
+    }
+  }
+  if (matchingSlugs.length === 0) return true;
+  return matchingSlugs.some((s) => !exhaustedSet.has(s));
+}
+
 /**
  * Resolves a safe subagent `Model` value for `invoke_subagent`, applying a circuit-breaker
- * fallback to `'inherit'` if a tier is deprecated or unsupported in the current runtime.
+ * fallback to `'inherit'` if a tier is deprecated, Gemini is exhausted, or Claude is active,
+ * and stepping down gracefully when Gemini is partially exhausted by tier.
  *
  * @param {'LOW' | 'MEDIUM' | 'HIGH'} desiredTier
  * @param {object} [registry]
@@ -696,7 +728,17 @@ export function resolveSafeSubagentModel(desiredTier, registry, options = {}) {
     return 'inherit';
   }
 
-  return candidate;
+  const chain = SUBAGENT_STEPDOWN_CHAIN[candidate] || [candidate, 'inherit'];
+  for (const cand of chain) {
+    if (cand === 'inherit') return 'inherit';
+    const entry = reg.subagentTiers?.[cand];
+    if (!entry || entry.status !== 'active') continue;
+    if (isGeminiSubagentTierHealthy(cand, reg, pools)) {
+      return cand;
+    }
+  }
+
+  return 'inherit';
 }
 
 // --- Prompt Complexity & Intent Patterns ---
@@ -2472,6 +2514,7 @@ export function resolveActiveUiModelFromTranscript(transcriptSource) {
     }
   }
 
+  let latestStepModel = null;
   const lines = rawJsonl.split(/\r?\n/).filter((l) => l.trim().length > 0);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     let step;
@@ -2492,21 +2535,31 @@ export function resolveActiveUiModelFromTranscript(transcriptSource) {
         if (modelMatch && modelMatch[1]) {
           const cleaned = sanitizeModelSelectionName(modelMatch[1]);
           if (cleaned && cleaned.toLowerCase() !== 'none') {
+            if (
+              latestStepModel &&
+              !(isDynamicOrchestratorModel(cleaned) && extractModelProvider(latestStepModel) === 'gemini')
+            ) {
+              return latestStepModel;
+            }
             return cleaned;
           }
         }
       }
     }
 
-    if ((step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') && typeof step.model === 'string') {
+    if (
+      !latestStepModel &&
+      (step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') &&
+      typeof step.model === 'string'
+    ) {
       const cleaned = sanitizeModelSelectionName(step.model);
       if (cleaned && !/^(?:auto|none)$/i.test(cleaned)) {
-        return cleaned;
+        latestStepModel = cleaned;
       }
     }
   }
 
-  return null;
+  return latestStepModel;
 }
 
 /**
@@ -2828,4 +2881,453 @@ export function applyOfficialDocsCalibration(registry, calibrationPayload = {}) 
   }
   cloned.updatedAtMs = Date.now();
   return cloned;
+}
+
+const PRE_TOOL_QUICK_LOOKUP_RX =
+  /^(?:trova|cerca|elenca|dove\s+si\s+trova|find\b|locate\b|list\b|where\s+is\b)/i;
+
+/**
+ * Detects whether the active session runs inside a dynamic Orchestrator (`Orchestrator` UI selection
+ * or Antigravity's native two-phase `Plan -> Execute` protocol via `exit_plan_mode`/`enter_plan_mode` tool calls).
+ *
+ * @param {{ activeUiModel?: string | null, transcriptSource?: string | null, registry?: object }} [input]
+ * @returns {{ isOrchestrator: boolean, reason: 'explicit_orchestrator_model' | 'plan_execute_protocol' | null }}
+ */
+export function detectOrchestratorContext({ activeUiModel = null, transcriptSource = null, registry = null } = {}) {
+  const reg = registry || createDefaultCapabilityRegistry();
+  if (isDynamicOrchestratorModel(activeUiModel, reg)) {
+    return { isOrchestrator: true, reason: 'explicit_orchestrator_model' };
+  }
+  if (activeUiModel && extractModelProvider(activeUiModel) === 'claude') {
+    return { isOrchestrator: false, reason: null };
+  }
+
+  if (!transcriptSource || typeof transcriptSource !== 'string' || !transcriptSource.trim()) {
+    return { isOrchestrator: false, reason: null };
+  }
+
+  let rawJsonl = '';
+  if (transcriptSource.includes('{') || transcriptSource.includes('\n')) {
+    rawJsonl = transcriptSource;
+  } else {
+    try {
+      if (!existsSync(transcriptSource)) return { isOrchestrator: false, reason: null };
+      rawJsonl = readFileSync(transcriptSource, 'utf-8');
+    } catch {
+      return { isOrchestrator: false, reason: null };
+    }
+  }
+
+  const lines = rawJsonl.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    let step;
+    try {
+      step = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+
+    const content = typeof step.content === 'string' ? step.content : '';
+    const isUserStep =
+      step.type === 'USER_INPUT' || step.type === 'CORTEX_STEP_TYPE_USER_INPUT';
+    if (isUserStep && content.includes('<USER_SETTINGS_CHANGE>')) {
+      const matches = [...content.matchAll(/<USER_SETTINGS_CHANGE>([\s\S]*?)<\/USER_SETTINGS_CHANGE>/gi)];
+      if (matches.length > 0) {
+        const lastBlock = matches[matches.length - 1][1] || '';
+        const modelMatch = lastBlock.match(/Model Selection`?\s+from\s+.*?\s+to\s+`?([^\r\n`]+?)`?\.?(?:\r|\n|$)/i);
+        if (modelMatch && modelMatch[1]) {
+          const cleaned = sanitizeModelSelectionName(modelMatch[1]);
+          if (isDynamicOrchestratorModel(cleaned, reg)) {
+            return { isOrchestrator: true, reason: 'explicit_orchestrator_model' };
+          }
+          if (cleaned && cleaned.toLowerCase() !== 'none') {
+            return { isOrchestrator: false, reason: null };
+          }
+        }
+      }
+    }
+
+    // Scope plan_execute_protocol (`exit_plan_mode`) strictly to the active explicit user turn
+    const isExplicitUserTurnBoundary =
+      isUserStep && (step.source === 'USER_EXPLICIT' || content.includes('<USER_REQUEST>'));
+    if (isExplicitUserTurnBoundary) {
+      break;
+    }
+
+    if ((step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL') && Array.isArray(step.tool_calls)) {
+      const hasPlanTransition = step.tool_calls.some(
+        (tc) => tc && tc.name === 'exit_plan_mode'
+      );
+      if (hasPlanTransition) {
+        return { isOrchestrator: true, reason: 'plan_execute_protocol' };
+      }
+    }
+  }
+
+  return { isOrchestrator: false, reason: null };
+}
+
+/**
+ * Normalizes `PreToolUse` hook stdin payloads across top-level `toolCall` (`docs/hooks.md`)
+ * and nested `preToolHookArgs` / `toolHookArgs` envelopes, parsing stringified JSON tool arguments.
+ *
+ * @param {object} payload
+ * @returns {{ toolName: string, toolArgs: Record<string, any> | null, modelKey: 'Model' | 'model' }}
+ */
+export function extractPreToolCallFromPayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return { toolName: '', toolArgs: null, modelKey: 'Model' };
+  }
+  const scope =
+    payload.preToolHookArgs && typeof payload.preToolHookArgs === 'object'
+      ? payload.preToolHookArgs
+      : payload.toolHookArgs && typeof payload.toolHookArgs === 'object'
+        ? payload.toolHookArgs
+        : payload;
+  const tc = scope.toolCall && typeof scope.toolCall === 'object' ? scope.toolCall : null;
+  const toolName = String(tc?.name || scope.tool_name || scope.toolName || '').trim();
+  const rawArgs = tc?.args ?? scope.tool_input ?? scope.toolArgs ?? null;
+
+  let toolArgs = null;
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    toolArgs = rawArgs;
+  } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        toolArgs = parsed;
+      }
+    } catch {
+      toolArgs = null;
+    }
+  }
+
+  const modelKey =
+    toolArgs && 'model' in toolArgs && !('Model' in toolArgs) ? 'model' : 'Model';
+  return { toolName, toolArgs, modelKey };
+}
+
+/**
+ * Computes deterministic `PreToolUse` overwrite routing for `invoke_subagent` and `swarm`:
+ * - Enforces `Model: 'inherit'` when the `gemini` pool is exhausted (`0%`) or `Claude` is active.
+ * - Dynamically routes `Orchestrator` dispatches (`invoke_subagent` tiers & `swarm` multi-provider slugs) via `R1..R6` LUT.
+ * - Fails over `swarm` `add`/`model` workers across `Gemini <-> Claude` on quota exhaustion,
+ *   while returning `{ action: 'PASSTHROUGH' }` on aligned calls and unrelated tools.
+ *
+ * @param {{
+ *   toolName: string,
+ *   toolArgs: Record<string, any> | null,
+ *   activeUiModel?: string | null,
+ *   isOrchestrator?: boolean,
+ *   lutSnoozed?: boolean,
+ *   lastUserInput?: string
+ * }} input
+ * @param {{ registry?: object, nowMs?: number }} [options]
+ */
+export function resolvePreToolSubagentRouting(input = {}, options = {}) {
+  const cleanTool = String(input.toolName || '').trim().toLowerCase();
+  const toolArgs = input.toolArgs;
+  const passthrough = (reason, extra = {}) => ({
+    action: 'PASSTHROUGH',
+    overwrite: null,
+    targetModel: null,
+    reason,
+    ...extra
+  });
+
+  if (
+    (cleanTool !== 'invoke_subagent' && cleanTool !== 'swarm') ||
+    !toolArgs ||
+    typeof toolArgs !== 'object' ||
+    Array.isArray(toolArgs)
+  ) {
+    return passthrough('unrelated_or_malformed_tool');
+  }
+
+  const reg = options.registry || createDefaultCapabilityRegistry();
+  const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
+  const activeUiModel = input.activeUiModel || null;
+  const isOrchestrator = Boolean(input.isOrchestrator);
+  const lutSnoozed = Boolean(input.lutSnoozed);
+  const lastUserInput = typeof input.lastUserInput === 'string' ? input.lastUserInput : '';
+  const pools = evaluateProviderQuotaPools(reg, nowMs);
+  const activeProvider = activeUiModel ? extractModelProvider(activeUiModel) : null;
+
+  if (cleanTool === 'invoke_subagent') {
+    const typeName = String(toolArgs.TypeName || toolArgs.SubagentName || '')
+      .trim()
+      .toLowerCase();
+    if (typeName === 'image-generator') {
+      return passthrough('specialized_image_subagent');
+    }
+
+    const rawModel =
+      typeof toolArgs.Model === 'string'
+        ? toolArgs.Model.trim()
+        : typeof toolArgs.model === 'string'
+          ? toolArgs.model.trim()
+          : '';
+    const effectiveCurrent = rawModel ? rawModel.toLowerCase() : 'inherit';
+    const outKey = 'model' in toolArgs && !('Model' in toolArgs) ? 'model' : 'Model';
+
+    // Rule 1: Hard Quota & Claude Affinity Circuit-Breaker (always active even if lutSnoozed)
+    if (pools.gemini.exhausted || (activeProvider === 'claude' && !pools.claude.exhausted)) {
+      if (effectiveCurrent !== 'inherit') {
+        return {
+          action: 'OVERWRITE',
+          overwrite: { [outKey]: 'inherit' },
+          targetModel: 'inherit',
+          reason: pools.gemini.exhausted
+            ? 'gemini_pool_exhausted_force_inherit'
+            : 'claude_affinity_force_inherit'
+        };
+      }
+      return passthrough('already_inherit');
+    }
+
+    // Rule 2: Orchestrator Dynamic LUT Dispatch
+    if (isOrchestrator && !lutSnoozed) {
+      let tier = 'MEDIUM';
+      let archetypeId = 'R4_SINGLE_MODULE_DEV';
+
+      if (FORCE_HIGH_PATTERNS.some((rx) => rx.test(lastUserInput))) {
+        tier = 'HIGH';
+        archetypeId = 'R6_DEEP_ARCH_TRADEOFF';
+      } else if (FORCE_LOW_PATTERNS.some((rx) => rx.test(lastUserInput))) {
+        tier = 'LOW';
+        archetypeId = 'R2_QUICK_LOOKUP_MICROEDIT';
+      } else if (typeName === 'browser') {
+        tier = 'MEDIUM';
+        archetypeId = 'R4_SINGLE_MODULE_DEV';
+      } else if (
+        typeName === 'anti-ricettoni' ||
+        typeName === 'telemetry-chart-critic' ||
+        typeName === 'mapek-analyst'
+      ) {
+        tier = 'HIGH';
+        archetypeId = 'R6_DEEP_ARCH_TRADEOFF';
+      } else {
+        const rawTask = [toolArgs.Prompt, toolArgs.Role]
+          .filter((s) => typeof s === 'string' && s.trim())
+          .join('\n');
+        const cleanedTask = rawTask
+          .replace(/^Skill Attive\s*\([^)]*\)\s*:?[^\r\n]*/gim, '')
+          .trim();
+        const taskWords = cleanedTask.split(/\s+/).filter(Boolean).length;
+        if (
+          cleanedTask &&
+          taskWords <= 18 &&
+          PRE_TOOL_QUICK_LOOKUP_RX.test(cleanedTask) &&
+          !HIGH_INTENT_OR_TRADEOFF_RX.test(cleanedTask)
+        ) {
+          tier = 'LOW';
+          archetypeId = 'R2_QUICK_LOOKUP_MICROEDIT';
+        } else {
+          const classified = classifyPromptRoute(cleanedTask || lastUserInput || 'task', {
+            registry: reg,
+            activeUiModel: 'Gemini 4 Carbon (High)',
+            nowMs
+          });
+          tier = classified.tier;
+          archetypeId = classified.archetypeId;
+        }
+      }
+
+      const targetModel = resolveSafeSubagentModel(tier, reg, {
+        activeUiModel: 'Gemini 4 Carbon (High)',
+        nowMs
+      });
+      if (targetModel && targetModel !== effectiveCurrent) {
+        return {
+          action: 'OVERWRITE',
+          overwrite: { [outKey]: targetModel },
+          targetModel,
+          archetypeId,
+          tier,
+          reason: 'orchestrator_lut_subagent_dispatch'
+        };
+      }
+      return passthrough('already_aligned', { archetypeId, tier });
+    }
+
+    // Rule 3: Static Gemini Parent Partial-Quota Guard
+    if (
+      effectiveCurrent === 'pro' ||
+      effectiveCurrent === 'flash' ||
+      effectiveCurrent === 'flash_lite'
+    ) {
+      const mappedTier = SUBAGENT_TIER_RANK_MAP[effectiveCurrent] || 'MEDIUM';
+      const safe = resolveSafeSubagentModel(mappedTier, reg, { activeUiModel, nowMs });
+      if (safe && safe !== effectiveCurrent) {
+        return {
+          action: 'OVERWRITE',
+          overwrite: { [outKey]: safe },
+          targetModel: safe,
+          reason: 'partial_quota_tier_stepdown'
+        };
+      }
+    }
+
+    return passthrough('static_parent_passthrough');
+  }
+
+  // cleanTool === 'swarm'
+  const swarmAction = String(toolArgs.action || '').trim().toLowerCase();
+  if (swarmAction !== 'add' && swarmAction !== 'model') {
+    return passthrough('non_model_swarm_action');
+  }
+
+  const rawSwarmModel = typeof toolArgs.model === 'string' ? toolArgs.model.trim() : '';
+
+  const isSwarmModelExhausted = (modelStr) => {
+    if (!modelStr) return false;
+    const prov = extractModelProvider(modelStr);
+    if ((prov === 'gemini' || prov === 'claude') && pools[prov]?.exhausted) return true;
+    const slug = resolveRuntimeModelSlug(modelStr, reg);
+    return Boolean(
+      slug &&
+        (pools.gemini.exhaustedSlugs?.includes(slug) || pools.claude.exhaustedSlugs?.includes(slug))
+    );
+  };
+
+  const resolveConcreteWorkerSlug = (lutRoute) => {
+    if (!lutRoute) return null;
+    const candidates = [
+      lutRoute.recommendedUiModel,
+      lutRoute.alternativeUiModel,
+      lutRoute.targetTier === 'HIGH'
+        ? 'Gemini 4 Carbon (High)'
+        : lutRoute.targetTier === 'MEDIUM'
+          ? 'Gemini 4 Neon (Medium)'
+          : 'Gemini 4 Hydrogen (Low)',
+      lutRoute.targetTier === 'HIGH'
+        ? 'Claude Opus 5.5 (High)'
+        : lutRoute.targetTier === 'MEDIUM'
+          ? 'Claude Sonnet 5.5 (Medium)'
+          : 'Claude Sonnet 5.5 (Low)'
+    ].filter(Boolean);
+
+    for (const candLabel of candidates) {
+      if (isDynamicOrchestratorModel(candLabel, reg)) continue;
+      const slug = resolveRuntimeModelSlug(candLabel, reg);
+      if (slug && !isDynamicOrchestratorModel(slug, reg) && !isSwarmModelExhausted(slug)) {
+        return slug;
+      }
+    }
+
+    const healthyAll = [...(pools.gemini.healthySlugs || []), ...(pools.claude.healthySlugs || [])].filter(
+      (s) => !isDynamicOrchestratorModel(s, reg)
+    );
+    if (healthyAll.length > 0) {
+      const matchTier = healthyAll.find((s) => {
+        const lbl = reg.swarmDisplayNames?.[s.toLowerCase()] || formatHumanModelLabel(s);
+        return inferModelCapability(lbl).tier === lutRoute.targetTier;
+      });
+      return matchTier || healthyAll[0];
+    }
+
+    const rawRec = lutRoute.recommendedModelSlug;
+    return rawRec && !isDynamicOrchestratorModel(rawRec, reg) ? rawRec : null;
+  };
+
+  if (swarmAction === 'model') {
+    if (rawSwarmModel && isSwarmModelExhausted(rawSwarmModel)) {
+      const route = classifyPromptRoute(lastUserInput || 'task', {
+        registry: reg,
+        activeUiModel: rawSwarmModel,
+        nowMs
+      });
+      const candidateSlugs = [
+        route.lutRoute?.quotaFallback?.fallbackModelSlug,
+        resolveConcreteWorkerSlug(route.lutRoute)
+      ].filter(Boolean);
+      const fallbackSlug = candidateSlugs.find(
+        (cand) =>
+          !isDynamicOrchestratorModel(cand, reg) &&
+          !isSwarmModelExhausted(cand) &&
+          normalizeCanonicalModelId(cand) !== normalizeCanonicalModelId(rawSwarmModel)
+      );
+      if (fallbackSlug) {
+        return {
+          action: 'OVERWRITE',
+          overwrite: { model: fallbackSlug },
+          targetModel: fallbackSlug,
+          archetypeId: route.archetypeId,
+          tier: route.tier,
+          reason: 'swarm_hot_swap_quota_failover'
+        };
+      }
+    }
+    return passthrough('swarm_model_healthy_or_unchanged');
+  }
+
+  // swarmAction === 'add'
+  const briefText =
+    [toolArgs.brief, ...(Array.isArray(toolArgs.tasks) ? toolArgs.tasks : [])]
+      .filter((s) => typeof s === 'string' && s.trim())
+      .join('\n') ||
+    lastUserInput ||
+    '';
+
+  let route;
+  if (FORCE_HIGH_PATTERNS.some((rx) => rx.test(lastUserInput)) && !FORCE_LOW_PATTERNS.some((rx) => rx.test(lastUserInput))) {
+    route = {
+      tier: 'HIGH',
+      archetypeId: 'R6_DEEP_ARCH_TRADEOFF',
+      lutRoute: resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', reg, activeUiModel, { nowMs })
+    };
+  } else if (FORCE_LOW_PATTERNS.some((rx) => rx.test(lastUserInput))) {
+    route = {
+      tier: 'LOW',
+      archetypeId: 'R2_QUICK_LOOKUP_MICROEDIT',
+      lutRoute: resolveLutRoute('R2_QUICK_LOOKUP_MICROEDIT', reg, activeUiModel, { nowMs })
+    };
+  } else {
+    route = classifyPromptRoute(briefText, { registry: reg, activeUiModel, nowMs });
+  }
+  const targetSlug = resolveConcreteWorkerSlug(route.lutRoute);
+  if (!targetSlug || isSwarmModelExhausted(targetSlug)) {
+    return passthrough('no_healthy_swarm_target');
+  }
+
+  const rawFamily = rawSwarmModel ? extractModelBaseFamily(rawSwarmModel).toLowerCase() : '';
+  const userExplicitlyNamedModel = Boolean(
+    rawSwarmModel &&
+      rawFamily &&
+      !isSwarmModelExhausted(rawSwarmModel) &&
+      lastUserInput.toLowerCase().includes(rawFamily)
+  );
+  if (userExplicitlyNamedModel) {
+    return passthrough('explicit_user_swarm_model');
+  }
+
+  const rawIsExhausted = Boolean(rawSwarmModel && isSwarmModelExhausted(rawSwarmModel));
+  const parentPoolExhaustedWithoutExplicitWorkerModel = Boolean(
+    !rawSwarmModel &&
+      ((activeProvider && pools[activeProvider]?.exhausted) ||
+        (pools.gemini.exhausted && !pools.claude.exhausted))
+  );
+  const shouldRouteOrchestratorWorker = isOrchestrator && !lutSnoozed;
+
+  if (
+    (rawIsExhausted || parentPoolExhaustedWithoutExplicitWorkerModel || shouldRouteOrchestratorWorker) &&
+    normalizeCanonicalModelId(rawSwarmModel) !== normalizeCanonicalModelId(targetSlug)
+  ) {
+    return {
+      action: 'OVERWRITE',
+      overwrite: { model: targetSlug },
+      targetModel: targetSlug,
+      archetypeId: route.archetypeId,
+      tier: route.tier,
+      reason:
+        rawIsExhausted || parentPoolExhaustedWithoutExplicitWorkerModel
+          ? 'swarm_add_quota_failover'
+          : 'swarm_lut_worker_routing'
+    };
+  }
+
+  return passthrough('swarm_add_aligned', {
+    archetypeId: route.archetypeId,
+    tier: route.tier
+  });
 }

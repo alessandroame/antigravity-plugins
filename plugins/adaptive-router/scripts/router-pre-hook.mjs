@@ -15,11 +15,13 @@ import { pathToFileURL } from 'node:url';
 import {
   classifyPromptRoute,
   countExplicitUserTurnsInTranscript,
+  detectOrchestratorContext,
   evaluateMixedSessionOrchestratorHint,
   evaluateProviderQuotaPools,
   extractExplicitReasoningMode,
   extractLatestTurnSettingsChange,
   extractModelBaseFamily,
+  extractModelProvider,
   formatHumanModelLabel,
   inferModelCapability,
   isDynamicOrchestratorModel,
@@ -169,9 +171,27 @@ async function main() {
       (activeUiModel ? inferModelCapability(activeUiModel).tier : 'AUTO');
 
     // 1. Immediate inline chat notification on actual model or reasoning mode switch (`metadata.user_markdown`, 0 LLM tokens)
+    const orchCtx = detectOrchestratorContext({
+      activeUiModel,
+      transcriptSource: transcriptPath,
+      registry
+    });
+    const isPlanExecHandoffSwitch = Boolean(
+      orchCtx.reason === 'plan_execute_protocol' &&
+        prevCanonicalId &&
+        currentCanonicalId &&
+        prevCanonicalId !== currentCanonicalId &&
+        extractModelProvider(prevRoute?.activeUiModel || prevCanonicalId) === 'gemini' &&
+        extractModelProvider(activeUiModel) === 'gemini'
+    );
     let switchedFromHuman = null;
 
-    if (prevCanonicalId && currentCanonicalId && prevCanonicalId !== currentCanonicalId) {
+    if (
+      !isPlanExecHandoffSwitch &&
+      prevCanonicalId &&
+      currentCanonicalId &&
+      prevCanonicalId !== currentCanonicalId
+    ) {
       switchedFromHuman =
         prevRoute?.humanModelLabel || formatHumanModelLabel(prevRoute?.activeUiModel || '');
     } else if (!prevCanonicalId && isTurnStart) {
@@ -197,7 +217,8 @@ async function main() {
     }
 
     const lutSnoozed = Boolean(prevRoute?.lutSnoozed);
-    const isOrchActive = isDynamicOrchestratorModel(activeUiModel, registry);
+    const isOrchActive =
+      isDynamicOrchestratorModel(activeUiModel, registry) || orchCtx.isOrchestrator;
     const quotaFb = route.lutRoute?.quotaFallback || null;
     const isQuotaFallbackSwitch = route.lutRoute?.switchAction === 'QUOTA_FALLBACK_SWITCH';
     const isQuotaBothExhausted = route.lutRoute?.switchAction === 'QUOTA_BOTH_EXHAUSTED';

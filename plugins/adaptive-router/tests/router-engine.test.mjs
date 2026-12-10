@@ -12,6 +12,7 @@ import {
   cleanPollutedModelRegistry,
   clearProviderQuotaExhaustion,
   createDefaultCapabilityRegistry,
+  detectOrchestratorContext,
   discoverCapabilitiesFromTranscript,
   evaluateMixedSessionOrchestratorHint,
   evaluateProviderQuotaPools,
@@ -20,6 +21,7 @@ import {
   extractLatestTurnSettingsChange,
   extractModelBaseFamily,
   extractModelProvider,
+  extractPreToolCallFromPayload,
   formatHumanModelLabel,
   importSwarmModelsCatalog,
   inferModeCapability,
@@ -31,6 +33,7 @@ import {
   recordProviderQuotaExhaustion,
   resolveActiveUiModelFromTranscript,
   resolveLutRoute,
+  resolvePreToolSubagentRouting,
   resolveRuntimeModelSlug,
   resolveSafeSubagentModel,
   sanitizeModelSelectionName
@@ -40,6 +43,7 @@ import { probeBuiltinChecksumDrift, scanBrainForCapabilities } from '../scripts/
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_SCRIPT = join(__dirname, '..', 'scripts', 'model-router.mjs');
 const PRE_HOOK_SCRIPT = join(__dirname, '..', 'scripts', 'router-pre-hook.mjs');
+const PRE_TOOL_HOOK_SCRIPT = join(__dirname, '..', 'scripts', 'router-pre-tool-hook.mjs');
 
 describe('Adaptive Model & Effort Router Engine', () => {
   it('routes LOW, MEDIUM, and HIGH prompts with 100% accuracy across 20 benchmark cases', () => {
@@ -3292,4 +3296,517 @@ describe('Adaptive Model & Effort Router Engine', () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('detects Orchestrator Plan-Execute context without false read_file triggers and routes invoke_subagent and swarm mechanically via PreToolUse', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'ag-router-pretool-'));
+    const analyticsDir = join(tmpRoot, 'analytics');
+    const brainDir = join(tmpRoot, 'brain');
+    mkdirSync(analyticsDir, { recursive: true });
+    mkdirSync(brainDir, { recursive: true });
+
+    try {
+      const env = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_BRAIN_DIR: brainDir,
+        ANTIGRAVITY_BUILTIN_DIR: join(tmpRoot, 'no-builtin')
+      };
+
+      // Seed full multi-provider calibrated registry (Gemini 4 + Orchestrator + Claude 5.5)
+      const baseNow = Date.now();
+      const fullSwarmPayload = {
+        models: [
+          'gemini-4-carbon-high',
+          'gemini-4-neon-medium',
+          'gemini-4-hydrogen-low',
+          'gemini-4-hydrogen-medium',
+          'gemini-4-hydrogen-high',
+          'gemini-pro-orchestrator',
+          'claude-sonnet-5-5-low',
+          'claude-sonnet-5-5-medium',
+          'claude-opus-5-5-high'
+        ],
+        display_names: {
+          'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+          'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+          'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
+          'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen (Medium)',
+          'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen (High)',
+          'gemini-pro-orchestrator': 'Orchestrator (Carbon)',
+          'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
+          'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
+          'claude-opus-5-5-high': 'Claude Opus 5.5 (High)'
+        },
+        quotas: {
+          'gemini-4-carbon-high': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'gemini-4-neon-medium': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'gemini-4-hydrogen-low': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'gemini-4-hydrogen-medium': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'gemini-4-hydrogen-high': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'gemini-pro-orchestrator': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+          'claude-sonnet-5-5-low': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' },
+          'claude-sonnet-5-5-medium': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' },
+          'claude-opus-5-5-high': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' }
+        }
+      };
+      const syncedFile = join(tmpRoot, 'swarm-pretool.json');
+      const calFile = join(tmpRoot, 'cal-pretool.json');
+      writeFileSync(syncedFile, JSON.stringify(fullSwarmPayload), 'utf-8');
+      writeFileSync(
+        calFile,
+        JSON.stringify({
+          sourceDocs: ['https://antigravity.google/docs/models.md'],
+          calibratedFamilies: {
+            'Gemini 4 Carbon': { roleClass: 'FRONTIER_HEAVYWEIGHT', officialSummaryIt: 'Frontier heavy' },
+            'Gemini 4 Neon': { roleClass: 'EFFICIENT_CODING', officialSummaryIt: 'Balanced coding' },
+            'Gemini 4 Hydrogen': { roleClass: 'FAST_EXECUTION', officialSummaryIt: 'Fast lookup' },
+            'Orchestrator': { roleClass: 'DYNAMIC_ORCHESTRATOR', officialSummaryIt: 'Dynamic orchestrator' },
+            'Claude Sonnet 5.5': { roleClass: 'EFFICIENT_CODING', officialSummaryIt: 'Claude coding' },
+            'Claude Opus 5.5': { roleClass: 'FRONTIER_HEAVYWEIGHT', officialSummaryIt: 'Claude frontier' }
+          },
+          archetypeTargets: {
+            R1_MECHANICAL_OPS: { primaryUiModel: 'Gemini 4 Hydrogen (Low)', claudeFallbackUiModel: 'Claude Sonnet 5.5 (Low)', subagentModel: 'flash_lite', subagentType: 'self' },
+            R2_QUICK_LOOKUP_MICROEDIT: { primaryUiModel: 'Gemini 4 Hydrogen (Low)', claudeFallbackUiModel: 'Claude Sonnet 5.5 (Low)', subagentModel: 'flash_lite', subagentType: 'research' },
+            R3_CODE_INSPECTION: { primaryUiModel: 'Gemini 4 Neon (Medium)', claudeFallbackUiModel: 'Claude Sonnet 5.5 (Medium)', subagentModel: 'flash', subagentType: 'research' },
+            R4_SINGLE_MODULE_DEV: { primaryUiModel: 'Gemini 4 Neon (Medium)', alternativeUiModel: 'Orchestrator (Neon)', claudeFallbackUiModel: 'Claude Sonnet 5.5 (Medium)', subagentModel: 'flash', subagentType: 'self' },
+            R5_MULTI_FILE_REFACTOR: { primaryUiModel: 'Orchestrator (Carbon)', alternativeUiModel: 'Orchestrator (Neon)', claudeFallbackUiModel: 'Claude Opus 5.5 (High)', subagentModel: 'pro', subagentType: 'self' },
+            R6_DEEP_ARCH_TRADEOFF: { primaryUiModel: 'Gemini 4 Carbon (High)', alternativeUiModel: 'Gemini 4 Neon (High)', claudeFallbackUiModel: 'Claude Opus 5.5 (High)', subagentModel: 'pro', subagentType: 'research' }
+          }
+        }),
+        'utf-8'
+      );
+      execFileSync(process.execPath, [CLI_SCRIPT, '--sync-swarm-models', syncedFile, '--apply-calibration', calFile], {
+        env,
+        encoding: 'utf-8'
+      });
+
+      const statusOut = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--status', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(statusOut.preToolSubagentRouting?.enabled, true);
+      assert.deepEqual(statusOut.preToolSubagentRouting?.interceptedTools, ['invoke_subagent', 'swarm']);
+
+      // 1. Transcript Plan->Execute context detection & resolveActiveUiModelFromTranscript preservation
+      const orchTranscriptPath = join(tmpRoot, 'orch-plan-exec.jsonl');
+      const orchSteps = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content:
+            '<USER_REQUEST>Refactor router</USER_REQUEST>\n<USER_SETTINGS_CHANGE>Changed `Model Selection` from None to Orchestrator (Carbon).</USER_SETTINGS_CHANGE>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          model: 'gemini-4-carbon-high',
+          tool_calls: [{ name: 'exit_plan_mode', args: { plan: 'Step 1' } }]
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          model: 'gemini-4-hydrogen-high',
+          content: 'Executing step 1'
+        })
+      ];
+      writeFileSync(orchTranscriptPath, orchSteps.join('\n') + '\n', 'utf-8');
+      assert.equal(resolveActiveUiModelFromTranscript(orchTranscriptPath), 'Orchestrator (Carbon)');
+      assert.deepEqual(
+        detectOrchestratorContext({ activeUiModel: 'gemini-4-hydrogen-high', transcriptSource: orchTranscriptPath }),
+        { isOrchestrator: true, reason: 'plan_execute_protocol' }
+      );
+
+      // Must suppress false Carbon -> Hydrogen switch banner in router-pre-hook.mjs during Plan/Execute
+      execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-orch-pe',
+          invocationNum: 0,
+          initialNumSteps: 1,
+          modelName: 'gemini-4-carbon-high',
+          transcriptPath: orchTranscriptPath,
+          lastUserInput: 'Refactor router'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const execLegBanner = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-orch-pe',
+            invocationNum: 1,
+            initialNumSteps: 2,
+            modelName: 'gemini-4-hydrogen-high',
+            transcriptPath: orchTranscriptPath,
+            lastUserInput: 'Refactor router'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.deepEqual(execLegBanner, {});
+
+      // False trigger guard: mentioning "exit_plan_mode" inside a read_file step content must NOT classify static Gemini as Orchestrator
+      const readDocTranscript = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>Leggi codice</USER_REQUEST>\n<USER_SETTINGS_CHANGE>Changed `Model Selection` from None to Gemini 4 Carbon (High).</USER_SETTINGS_CHANGE>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'GENERIC',
+          tool: 'read_file',
+          content: 'Found exit_plan_mode in docs and enter_plan_mode comments'
+        })
+      ].join('\n');
+      assert.equal(
+        detectOrchestratorContext({ activeUiModel: 'Gemini 4 Carbon (High)', transcriptSource: readDocTranscript }).isOrchestrator,
+        false
+      );
+
+      // Cross-turn turn-boundary isolation: static Gemini turn 2 must NOT inherit turn 1's exit_plan_mode
+      const crossTurnTranscript = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>Pianifica</USER_REQUEST>\n<USER_SETTINGS_CHANGE>Changed `Model Selection` from None to Gemini 4 Carbon (High).</USER_SETTINGS_CHANGE>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          model: 'gemini-4-carbon-high',
+          tool_calls: [{ name: 'exit_plan_mode', args: { plan: 'Done' } }]
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>Adesso solo una domanda veloce</USER_REQUEST>'
+        })
+      ].join('\n');
+      assert.deepEqual(
+        detectOrchestratorContext({ activeUiModel: 'Gemini 4 Carbon (High)', transcriptSource: crossTurnTranscript }),
+        { isOrchestrator: false, reason: null }
+      );
+
+      // Fresh transcript <USER_SETTINGS_CHANGE> to Claude must beat stale .route cache when payload.modelName is 'auto'
+      const staleRouteConvId = 'conv-stale-route-vs-transcript';
+      writeFileSync(
+        join(analyticsDir, `.route_${staleRouteConvId}.json`),
+        JSON.stringify({ conversationId: staleRouteConvId, activeUiModel: 'Gemini 4 Carbon (High)' }),
+        'utf-8'
+      );
+      const midTurnClaudeTranscript = join(tmpRoot, 'mid-turn-claude.jsonl');
+      writeFileSync(
+        midTurnClaudeTranscript,
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>Browse</USER_REQUEST>\n<USER_SETTINGS_CHANGE>Changed `Model Selection` from Gemini 4 Carbon (High) to Claude Sonnet 5.5 (Medium).</USER_SETTINGS_CHANGE>'
+        }) + '\n',
+        'utf-8'
+      );
+      assert.deepEqual(
+        JSON.parse(
+          execFileSync(process.execPath, [PRE_TOOL_HOOK_SCRIPT], {
+            input: JSON.stringify({
+              conversationId: staleRouteConvId,
+              modelName: 'auto',
+              transcriptPath: midTurnClaudeTranscript,
+              toolCall: { name: 'invoke_subagent', args: { TypeName: 'browser', Model: 'flash', Prompt: 'Open UI' } }
+            }),
+            env,
+            encoding: 'utf-8'
+          })
+        ),
+        { decision: 'allow', overwrite: { Model: 'inherit' } }
+      );
+
+      // FORCE_LOW flag in swarm add overrides heavy brief, and swarm model skips non-concrete Orchestrator fallback slug
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], { env, encoding: 'utf-8' });
+      const loadedReg = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--status', '--json'], { env, encoding: 'utf-8' })
+      );
+      const forcedLowSwarm = resolvePreToolSubagentRouting(
+        {
+          toolName: 'swarm',
+          toolArgs: { action: 'add', name: 'w-low', brief: 'Rifattorizza i moduli multi-file' },
+          isOrchestrator: true,
+          lastUserInput: 'usa flash_lite --low'
+        },
+        { registry: loadedReg }
+      );
+      assert.equal(forcedLowSwarm.overwrite?.model, 'gemini-4-hydrogen-low');
+
+      const partialClaudeSwapReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-carbon-high', 'gemini-4-hydrogen-low', 'claude-opus-5-5-high'],
+          display_names: {
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
+            'claude-opus-5-5-high': 'Claude Opus 5.5 (High)'
+          },
+          quotas: {
+            'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-hydrogen-low': { quota_remaining: '80%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-opus-5-5-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      const modelSwapFallback = resolvePreToolSubagentRouting(
+        {
+          toolName: 'swarm',
+          toolArgs: { action: 'model', name: 'w-swap', model: 'claude-opus-5-5-high' },
+          lastUserInput: 'fai un audit architetturale'
+        },
+        { registry: partialClaudeSwapReg, nowMs: baseNow }
+      );
+      assert.equal(modelSwapFallback.action, 'OVERWRITE');
+      assert.equal(modelSwapFallback.overwrite?.model, 'gemini-4-hydrogen-low');
+
+      // 2. PreToolUse CLI subprocess tests: Orchestrator + invoke_subagent
+      const runPreTool = (payload) =>
+        JSON.parse(
+          execFileSync(process.execPath, [PRE_TOOL_HOOK_SCRIPT], {
+            input: JSON.stringify(payload),
+            env,
+            encoding: 'utf-8'
+          })
+        );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Lookup', Model: 'inherit', Prompt: 'Trova i file di configurazione nel repo' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'flash_lite' } }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'browser', Role: 'UI Tester', Model: 'inherit', Prompt: 'Apri localhost:3000 e verifica il bottone' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'flash' } }
+      );
+
+      // Browser already aligned to flash -> passthrough { decision: 'allow' } (zero redundant rewrite)
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'browser', Role: 'UI Tester', Model: 'flash', Prompt: 'Apri localhost:3000' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Blind Diff Critic', Model: 'inherit', Prompt: 'Esegui audit architetturale multi-file sui contratti pubblici' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'pro' } }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'image-generator', Role: 'Artist', Prompt: 'Generate logo' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Static non-Orchestrator Gemini parent preserves explicit inherit without overwrite
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-static-gem',
+          modelName: 'Gemini 4 Carbon (High)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Explorer', Model: 'inherit', Prompt: 'Trova i test' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Unrelated tools and non-model swarm actions -> { decision: 'allow' } passthrough per Antigravity PreToolUse contract
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } }
+        }),
+        { decision: 'allow' }
+      );
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          toolCall: { name: 'swarm', args: { action: 'status' } }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Heterogeneous Gemini quota step-down: all HIGH Gemini slugs at 0%, Neon Medium healthy -> 'pro' steps down to 'flash'
+      const partialHighExhaustReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-medium', 'gemini-4-hydrogen-low'],
+          display_names: {
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen (High)',
+            'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+            'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)'
+          },
+          quotas: {
+            'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-hydrogen-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-neon-medium': { quota_remaining: '80%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-hydrogen-low': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      assert.equal(
+        resolveSafeSubagentModel('HIGH', partialHighExhaustReg, { activeUiModel: 'Gemini 4 Neon (Medium)', nowMs: baseNow }),
+        'flash'
+      );
+
+      // 3. Claude parent affinity & preToolHookArgs stringified swarm LUT routing (both healthy and Gemini 0% failover)
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-claude-active',
+          modelName: 'Claude Sonnet 5.5 (Medium)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'browser', Role: 'UI Browser', Model: 'flash', Prompt: 'Open app' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'inherit' } }
+      );
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-claude-active',
+          modelName: 'Claude Sonnet 5.5 (Medium)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Auditor', Model: 'inherit', Prompt: 'Audit diff' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Orchestrator swarm add routes LOW -> gemini-4-hydrogen-low and HIGH -> concrete gemini-4-carbon-high (never nested Orchestrator)
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          preToolHookArgs: {
+            toolCall: {
+              name: 'swarm',
+              args: JSON.stringify({ action: 'add', name: 'w1', brief: 'Trova i file di configurazione nel repo' })
+            }
+          }
+        }),
+        { decision: 'allow', overwrite: { model: 'gemini-4-hydrogen-low' } }
+      );
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'add', name: 'w2', brief: 'Rifattorizza i moduli multi-file con audit architetturale' }
+          }
+        }),
+        { decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } }
+      );
+
+      // Now exhaust Gemini pool -> invoke_subagent with modelName:'auto' & Model:'pro' forces 'inherit',
+      // and swarm add / model automatically fail over to Claude Opus/Sonnet 5.5!
+      execFileSync(process.execPath, [CLI_SCRIPT, '--mark-quota-exhausted', 'gemini'], { env, encoding: 'utf-8' });
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-gem-zero',
+          modelName: 'auto',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Blind Diff Critic', Model: 'pro', Prompt: 'Audit' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'inherit' } }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'add', name: 'w2', brief: 'Rifattorizza i moduli multi-file con audit architetturale' }
+          }
+        }),
+        { decision: 'allow', overwrite: { model: 'claude-opus-5-5-high' } }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'Orchestrator (Carbon)',
+          lastUserInput: 'fai un audit sul lavoro svolto',
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'model', name: 'w2', model: 'gemini-4-carbon-high' }
+          }
+        }),
+        { decision: 'allow', overwrite: { model: 'claude-opus-5-5-high' } }
+      );
+
+      const extractedWrapped = extractPreToolCallFromPayload({
+        preToolHookArgs: { toolCall: { name: 'swarm', args: '{"action":"add","model":"x"}' } }
+      });
+      assert.equal(extractedWrapped.toolName, 'swarm');
+      assert.deepEqual(extractedWrapped.toolArgs, { action: 'add', model: 'x' });
+      assert.equal(
+        resolvePreToolSubagentRouting({ toolName: 'ask_question', toolArgs: {} }).action,
+        'PASSTHROUGH'
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
 });

@@ -318,6 +318,7 @@ function formatStatusMarkdown(registry) {
     `- **Stato calibrazione LUT**: \`${calStatusLabel}\` · **Varianti UI**: \`${(registry.availableRoster || []).length}\``,
     `- **Pool Quote Multi-Provider**: Gemini ${formatQuotaPoolBadge(pools.gemini)} · Claude ${formatQuotaPoolBadge(pools.claude)}`,
     `- **Watchdog Harness (\`NOTE-004\`)**: checksum \`${registry.builtinChecksum ? registry.builtinChecksum.slice(0, 20) + '...' : 'n/d'}\` · hash \`PreInvocation\`: \`${registry.preInvocationContractHash || 'n/d'}\` · override modello pre-turno: \`${registry.preInvocationModelOverrideSupported ? 'DISPONIBILE' : 'IN ATTESA'}\``,
+    '- **Routing Meccanico Subagent (`PreToolUse`)**: `ATTIVO` (`invoke_subagent`, `swarm` -> `router-pre-tool-hook.mjs`)',
     '',
     '| Modello | Fascia (`Tier`) | Effort | Origine | Campioni | Durata Media |',
     '| :--- | :---: | :---: | :---: | :---: | :---: |'
@@ -371,6 +372,7 @@ export function formatLutMarkdown(registry, activeUiModel = null) {
     `- **Filtro Provider**: \`${registry.lutConfig?.providerFilter || 'all'}\` · **Varianti UI attive**: \`${roster.length}\` · **Stato calibrazione**: \`${calStatusLabel}\``,
     `- **Stato Pool Quote**: **Gemini** ${formatQuotaPoolBadge(pools.gemini)} · **Claude** ${formatQuotaPoolBadge(pools.claude)} *(preavviso \`<= ${pools.warningThresholdPct}%\`, failover \`<= ${pools.criticalThresholdPct}%\`)*`,
     `- **Ultima calibrazione documentazione ufficiale**: \`${calibratedIso}\` · **Fonti**: \`${docsList}\``,
+    '- **Routing Meccanico Subagent (`PreToolUse`)**: `ATTIVO` (`invoke_subagent` `flash_lite/flash/pro/inherit` & `swarm` multi-provider via `router-pre-tool-hook.mjs`)',
     '',
     '## 1. Ruoli delle Famiglie Gemini / Orchestrator / Claude (Documentazione Ufficiale)',
     '',
@@ -480,6 +482,7 @@ if (isDirectEntry) {
     reg.pendingHarnessUpgradeNotice = null;
     saveCapabilityRegistry(reg);
   }
+
 
   if (markExhaustedIdx !== -1) {
     const rawTarget =
@@ -730,7 +733,11 @@ if (isDirectEntry) {
             providerQuotaState: reg.providerQuotaState || {},
             pendingRosterRefresh: reg.pendingRosterRefresh,
             pendingDocCalibration: reg.pendingDocCalibration,
-            lutCalibration: reg.lutCalibration
+            lutCalibration: reg.lutCalibration,
+            preToolSubagentRouting: {
+              enabled: true,
+              interceptedTools: ['invoke_subagent', 'swarm']
+            }
           },
           null,
           2
@@ -755,7 +762,19 @@ if (isDirectEntry) {
   if (doStatus) {
     const reg = loadCapabilityRegistry();
     if (asJson) {
-      process.stdout.write(`${JSON.stringify(reg, null, 2)}\n`);
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            ...reg,
+            preToolSubagentRouting: {
+              enabled: true,
+              interceptedTools: ['invoke_subagent', 'swarm']
+            }
+          },
+          null,
+          2
+        )}\n`
+      );
     } else {
       process.stdout.write(`${formatStatusMarkdown(reg)}\n`);
     }

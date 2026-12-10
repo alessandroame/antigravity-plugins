@@ -66,7 +66,7 @@ When the user invokes `/model-router` (or when `[ADAPTIVE-ROUTER: CALIBRATE_MODE
 1. **Automatic Quota Failover (`gemini` <-> `claude`)**:
    - **Preventive Warning (`<= 10%`)**: `router-pre-hook.mjs` emits a debounced `0-token` inline `user_markdown` banner naming the exact `Claude` (or `Gemini`) fallback for the active archetype before tokens hit `0%`.
    - **Hard Exhaustion (`0%` or `Stop` Hook `MAX_TOKEN_BUDGET_EXCEEDED` / `429`)**: `router-stop-hook.mjs` marks the exhausted provider pool until `quota_resets`; `resolveLutRoute` promotes the opposite provider's model as `recommendedUiModel`, forces `Model: 'inherit'` on `invoke_subagent` when `gemini` is exhausted, and triggers `swarm{action:"model", model:"<fallbackModelSlug>"}` in active `/swarm` sessions.
-2. **Orchestrator Zero-Noise Invariant**: When `Orchestrator (Carbon/Neon/Argon)` is active and the `gemini` pool has remaining quota (`> 0%`), ALWAYS emit `switchAction: 'NONE'` across `R1..R6`; if the `gemini` pool hits `0%`, override to `QUOTA_FALLBACK_SWITCH` so the user or `/swarm` switches cleanly to `Claude`.
+2. **Orchestrator Zero-Noise Invariant & `PreToolUse` Dispatch**: When `Orchestrator (Carbon/Neon/Argon)` (or `Plan -> Execute` via `exit_plan_mode`) is active and the `gemini` pool has remaining quota (`> 0%`), ALWAYS emit `switchAction: 'NONE'` across `R1..R6` while `router-pre-tool-hook.mjs` (`PreToolUse`) dynamically routes `invoke_subagent` (`flash_lite`/`flash`/`pro`) and `swarm` workers via the calibrated `R1..R6` LUT; if the `gemini` pool hits `0%` or `Claude` is active, it rewrites `invoke_subagent` to `Model: 'inherit'` and fails over `swarm` targets to `Claude`.
 
 ---
 
