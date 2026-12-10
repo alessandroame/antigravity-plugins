@@ -1,11 +1,11 @@
 {
   "name": "adaptive-router",
   "displayName": "Adaptive Model & Effort Router",
-  "description": "Mappa dinamicamente ogni prompt su una tabella LUT a 6 archetipi (modello Gemini/Orchestrator + modalità Low/Medium/High/XHigh), notifica istantaneamente i cambi modello in chat, offre conferma 1-click e calibra una tantum i nuovi modelli sulla documentazione ufficiale.",
-  "version": "1.2.0",
+  "description": "Mappa dinamicamente ogni prompt su una tabella LUT multi-provider a 6 archetipi (Gemini 4, Orchestrator e Claude Opus/Sonnet + modalità Low/Medium/High/XHigh), gestisce il fallback automatico cross-provider su esaurimento quota e notifica istantaneamente i cambi modello in chat.",
+  "version": "1.3.0",
   "suggestedPrompts": [
-    "Mostra la tabella LUT dinamica e i ruoli calibrati dei modelli Gemini (/model-router --lut)",
-    "Mostra lo stato del registro modelli e le capacità scoperte (/model-router --status)",
-    "Sincronizza l'elenco modelli disponibili e verifica la calibrazione LUT"
+    "Mostra la tabella LUT multi-provider Gemini + Claude e le quote attive (/model-router --lut)",
+    "Mostra lo stato del registro modelli e dei pool di quota (/model-router --status)",
+    "Sincronizza l'elenco modelli Gemini/Claude disponibili e verifica le politiche di fallback"
   ]
 }

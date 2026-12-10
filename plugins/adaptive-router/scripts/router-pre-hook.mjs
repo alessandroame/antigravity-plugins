@@ -16,6 +16,7 @@ import {
   classifyPromptRoute,
   countExplicitUserTurnsInTranscript,
   evaluateMixedSessionOrchestratorHint,
+  evaluateProviderQuotaPools,
   extractExplicitReasoningMode,
   extractLatestTurnSettingsChange,
   extractModelBaseFamily,
@@ -25,6 +26,7 @@ import {
   isSubagentPromptOrTranscript,
   normalizeCanonicalModelId,
   resolveActiveUiModelFromTranscript,
+  resolveRuntimeModelSlug,
   sanitizeModelSelectionName
 } from '../core/router-engine.mjs';
 import {
@@ -118,13 +120,15 @@ async function main() {
     const rawPayloadModel = sanitizeModelSelectionName(payload.modelName || payload.model || '');
     const validPayloadModel =
       rawPayloadModel && !/^(?:auto|none|default)$/i.test(rawPayloadModel) ? rawPayloadModel : '';
-    const payloadHasExplicitMode = Boolean(
-      validPayloadModel && extractExplicitReasoningMode(validPayloadModel)
+    const payloadHasAuthoritativeModel = Boolean(
+      validPayloadModel &&
+        (extractExplicitReasoningMode(validPayloadModel) ||
+          isDynamicOrchestratorModel(validPayloadModel, registry))
     );
-    const transcriptUiModel = payloadHasExplicitMode
+    const transcriptUiModel = payloadHasAuthoritativeModel
       ? null
       : resolveActiveUiModelFromTranscript(transcriptPath);
-    const activeUiModel = payloadHasExplicitMode
+    const activeUiModel = payloadHasAuthoritativeModel
       ? validPayloadModel
       : transcriptUiModel || validPayloadModel || null;
 
@@ -132,9 +136,25 @@ async function main() {
     const currentHumanLabel = formatHumanModelLabel(activeUiModel);
     const prevCanonicalId =
       prevRoute?.canonicalModelId || normalizeCanonicalModelId(prevRoute?.activeUiModel || '');
+    const pools = evaluateProviderQuotaPools(registry);
+    const activeSlugForSig = activeUiModel ? resolveRuntimeModelSlug(activeUiModel, registry) : null;
+    const isActiveSlugZero = Boolean(
+      activeSlugForSig &&
+        (pools.gemini.exhaustedSlugs?.includes(activeSlugForSig) ||
+          pools.claude.exhaustedSlugs?.includes(activeSlugForSig))
+    );
+    const currentExhaustedSig = `${Number(pools.gemini.exhausted)}:${Number(pools.claude.exhausted)}:${isActiveSlugZero ? activeSlugForSig : ''}`;
+    const newlyExhaustedSincePrev = Boolean(
+      (pools.gemini.exhausted || pools.claude.exhausted || isActiveSlugZero) &&
+        prevRoute?.lastObservedExhaustedSig !== currentExhaustedSig
+    );
 
-    // Fast exit on subsequent invocations within the same turn when model/mode did not change
-    if (!isTurnStart && (!currentCanonicalId || currentCanonicalId === prevCanonicalId)) {
+    // Fast exit on subsequent invocations within the same turn when model/mode and quota exhaustion state did not change
+    if (
+      !isTurnStart &&
+      !newlyExhaustedSincePrev &&
+      (!currentCanonicalId || currentCanonicalId === prevCanonicalId)
+    ) {
       process.stdout.write('{}\n');
       process.exit(0);
     }
@@ -178,9 +198,112 @@ async function main() {
 
     const lutSnoozed = Boolean(prevRoute?.lutSnoozed);
     const isOrchActive = isDynamicOrchestratorModel(activeUiModel, registry);
+    const quotaFb = route.lutRoute?.quotaFallback || null;
+    const isQuotaFallbackSwitch = route.lutRoute?.switchAction === 'QUOTA_FALLBACK_SWITCH';
+    const isQuotaBothExhausted = route.lutRoute?.switchAction === 'QUOTA_BOTH_EXHAUSTED';
+    const hasKnownActiveModel = Boolean(currentCanonicalId);
+    let quotaWarningNotifiedBucket = prevRoute?.quotaWarningNotifiedBucket || null;
+    let quotaFallbackSysNotifiedKey = prevRoute?.quotaFallbackSysNotifiedKey || null;
+    let quotaUnknownModelAdvised = Boolean(prevRoute?.quotaUnknownModelAdvised);
+    let quotaBothExhaustedAdvised = Boolean(prevRoute?.quotaBothExhaustedAdvised);
+
+    // 1b. Cross-Provider Quota Exhaustion & Preventive Low-Quota Warning (Gemini <-> Claude)
+    //     Fires on Turn Start AND immediately on UI Retry / Reactive Wakeup whenever a pool newly became EXHAUSTED.
+    let didEmitQuotaBanner = false;
+    if ((isTurnStart || newlyExhaustedSincePrev) && quotaFb?.active) {
+      const srcPoolLabel = quotaFb.sourceProvider === 'claude' ? 'Claude' : 'Gemini/Orchestrator';
+      const srcEntityLabel = quotaFb.sourceLabel || `Pool ${srcPoolLabel}`;
+      const tgtLabel = quotaFb.targetProvider === 'claude' ? 'Claude' : 'Gemini';
+      const resetNote = quotaFb.sourceResetsIso ? `, reset \`${quotaFb.sourceResetsIso}\`` : '';
+      const tgtPctNote =
+        typeof quotaFb.targetRemainingPct === 'number'
+          ? `, quota ${tgtLabel} \`${quotaFb.targetRemainingPct}%\``
+          : '';
+
+      if (isQuotaBothExhausted || quotaFb.state === 'BOTH_EXHAUSTED') {
+        if (hasKnownActiveModel || !quotaBothExhaustedAdvised) {
+          quotaBothExhaustedAdvised = true;
+          const hasOppPool = quotaFb.targetRemainingPct !== null || Boolean(quotaFb.targetResetsIso);
+          const tgtResetNote = quotaFb.targetResetsIso ? `, reset \`${quotaFb.targetResetsIso}\`` : '';
+          const bannerMd = hasOppPool
+            ? `> **[adaptive-router · Quote Esaurite]** Entrambi i bacini risultano esauriti (**${srcPoolLabel}** \`0%\`${resetNote} · **${tgtLabel}** \`0%\`${tgtResetNote}). Attendi il rinnovo orario prima di avviare task multi-step.`
+            : `> **[adaptive-router · Quota Esaurita]** Pool **${srcPoolLabel}** esaurito (\`0%\`${resetNote}) e nessun provider alternativo disponibile nel catalogo attivo. Attendi il rinnovo orario.`;
+          injectSteps.push({
+            systemMessage: {
+              systemMessage: '',
+              metadata: {
+                user_markdown: bannerMd
+              }
+            }
+          });
+          didEmitQuotaBanner = true;
+        }
+      } else if (hasKnownActiveModel && isQuotaFallbackSwitch) {
+        const sysKey = `${quotaFb.sourceProvider}:${currentCanonicalId}:${quotaFb.fallbackModelSlug}`;
+        const subagentClause =
+          quotaFb.targetProvider === 'claude'
+            ? "for subagents use Model: 'inherit' once on Claude;"
+            : 'for subagents resume standard Gemini tiers once on Gemini;';
+        const sysMsg =
+          quotaFallbackSysNotifiedKey !== sysKey
+            ? `[ADAPTIVE-ROUTER: QUOTA_FALLBACK_ACTIVE] Active model/pool '${srcEntityLabel}' is exhausted (0%${quotaFb.sourceResetsIso ? `, resets ${quotaFb.sourceResetsIso}` : ''}). Calibrated fallback for '${route.archetypeId}' (${route.tier}): '${quotaFb.fallbackUiModel}' (slug: '${quotaFb.fallbackModelSlug}'${quotaFb.fallbackAlternativeUiModel ? `, alt: '${quotaFb.fallbackAlternativeUiModel}'` : ''}). In an active /swarm session, switch immediately via swarm{action:"model", model:"${quotaFb.fallbackModelSlug}"}; ${subagentClause} in standard chat remind the user in 1 plain Italian line if needed without redundant popups.`
+            : '';
+        quotaFallbackSysNotifiedKey = sysKey;
+        injectSteps.push({
+          systemMessage: {
+            systemMessage: sysMsg,
+            metadata: {
+              user_markdown: `> **[adaptive-router · Fallback Quota]** **${srcEntityLabel}** esaurito (\`0%\`${resetNote}) · Passa a **${quotaFb.fallbackUiModel}** (\`${quotaFb.fallbackModelSlug}\`${tgtPctNote}) nel menu modello per proseguire su \`${route.archetypeId}\` (\`${route.tier}\`).`
+            }
+          }
+        });
+        didEmitQuotaBanner = true;
+      } else if (!hasKnownActiveModel && quotaFb.state === 'EXHAUSTED' && !quotaUnknownModelAdvised) {
+        quotaUnknownModelAdvised = true;
+        const subagentClause =
+          quotaFb.targetProvider === 'claude'
+            ? "for subagents use Model: 'inherit' when on Claude."
+            : 'for subagents resume standard Gemini tiers when on Gemini.';
+        injectSteps.push({
+          systemMessage: {
+            systemMessage: `[ADAPTIVE-ROUTER: QUOTA_FALLBACK_ACTIVE] Provider pool '${quotaFb.sourceProvider}' is exhausted (0%${quotaFb.sourceResetsIso ? `, resets ${quotaFb.sourceResetsIso}` : ''}) while active UI model is 'auto' (unresolved on Turn 1). If running on '${quotaFb.sourceProvider}' in /swarm, switch via swarm{action:"model", model:"${quotaFb.fallbackModelSlug}"}; ${subagentClause} If already running on '${quotaFb.targetProvider}', proceed normally without popups.`,
+            metadata: {
+              user_markdown: `> **[adaptive-router · Nota Quota]** **${srcEntityLabel}** a \`0%\`${resetNote}: se non l'hai già fatto, assicurati che il menu modello sia su **${quotaFb.fallbackUiModel}** (\`${quotaFb.fallbackModelSlug}\`${tgtPctNote}).`
+            }
+          }
+        });
+        didEmitQuotaBanner = true;
+      } else if (hasKnownActiveModel && quotaFb.state === 'LOW_WARNING' && !lutSnoozed) {
+        const bucketVal = Math.max(1, Math.ceil((quotaFb.sourceRemainingPct ?? 10) / 5) * 5);
+        const bucketKey = `${quotaFb.sourceProvider}:${bucketVal}`;
+        if (quotaWarningNotifiedBucket !== bucketKey) {
+          quotaWarningNotifiedBucket = bucketKey;
+          injectSteps.push({
+            systemMessage: {
+              systemMessage: '',
+              metadata: {
+                user_markdown: `> **[adaptive-router · Preavviso Quota]** **${srcEntityLabel}** in esaurimento (\`${quotaFb.sourceRemainingPct}%\`${resetNote}) · Fallback pronto per \`${route.archetypeId}\`: **${quotaFb.fallbackUiModel}** (\`${quotaFb.fallbackModelSlug}\`${tgtPctNote}).`
+              }
+            }
+          });
+          didEmitQuotaBanner = true;
+        }
+      }
+    } else if (isTurnStart && quotaFb && !quotaFb.active) {
+      quotaWarningNotifiedBucket = null;
+      quotaFallbackSysNotifiedKey = null;
+      quotaUnknownModelAdvised = false;
+      quotaBothExhaustedAdvised = false;
+    }
+
     let consecutiveOverprovisioned = prevRoute?.consecutiveOverprovisioned || 0;
     if (isTurnStart) {
-      if (route.lutRoute?.switchAction === 'SUGGEST_0CLICK_DOWNGRADE' && !lutSnoozed && !isOrchActive) {
+      if (
+        route.lutRoute?.switchAction === 'SUGGEST_0CLICK_DOWNGRADE' &&
+        !lutSnoozed &&
+        !isOrchActive &&
+        !didEmitQuotaBanner
+      ) {
         consecutiveOverprovisioned += 1;
       } else if (route.archetypeId !== 'R1_MECHANICAL_OPS') {
         consecutiveOverprovisioned = 0;
@@ -204,29 +327,48 @@ async function main() {
       mismatchCountInSession += 1;
     }
 
+    const isNoOpSameTarget = Boolean(
+      currentCanonicalId &&
+        normalizeCanonicalModelId(route.lutRoute?.recommendedUiModel) === currentCanonicalId &&
+        (!route.lutRoute?.executionSubagentModel || route.lutRoute.executionSubagentModel === 'inherit')
+    );
     const shouldAskLutUpgrade = Boolean(
       isTurnStart &&
         !lutSnoozed &&
         !isOrchActive &&
+        !isQuotaFallbackSwitch &&
+        !isQuotaBothExhausted &&
+        !isNoOpSameTarget &&
+        quotaFb?.state !== 'BOTH_EXHAUSTED' &&
         !route.signals.includes('manual_force_low') &&
         (route.lutRoute?.switchAction === 'ASK_1CLICK_UPGRADE' ||
           route.alignment.mismatchType === 'UNDERPROVISIONED_UI_MODEL')
     );
 
-    let didEmitOverprovisionedBanner = false;
-    if (isTurnStart && consecutiveOverprovisioned >= 2 && !lutSnoozed && !isOrchActive) {
+    let didEmitOverprovisionedBanner = didEmitQuotaBanner;
+    if (
+      isTurnStart &&
+      consecutiveOverprovisioned >= 2 &&
+      !lutSnoozed &&
+      !isOrchActive &&
+      !didEmitQuotaBanner &&
+      !(pools.gemini.exhausted && pools.claude.exhausted)
+    ) {
       const altHint = route.lutRoute?.alternativeUiModel
         ? ` *(oppure **${route.lutRoute.alternativeUiModel}**)*`
         : '';
-      const orchHint =
-        uiTierLabel === 'HIGH'
-          ? '**Orchestrator (Carbon)** / **Orchestrator (Argon)**'
-          : '**Orchestrator (Argon)**';
+      const orchClause = !pools.gemini.exhausted
+        ? `, oppure ${
+            uiTierLabel === 'HIGH'
+              ? '**Orchestrator (Carbon)** / **Orchestrator (Neon)**'
+              : '**Orchestrator (Neon)** / **Orchestrator (Argon)**'
+          } se alterni domande rapide e sviluppo`
+        : '';
       injectSteps.push({
         systemMessage: {
           systemMessage: '',
           metadata: {
-            user_markdown: `> **[adaptive-router · LUT]** Modello attivo **${currentHumanLabel || activeUiModel}** sovradimensionato per 2 turni leggeri consecutivi (\`${route.lutRoute.archetypeLabelIt}\`) · Consigliato nel selettore: **${route.lutRoute.recommendedUiModel}**${altHint}, oppure ${orchHint} se alterni domande rapide e sviluppo.`
+            user_markdown: `> **[adaptive-router · LUT]** Modello attivo **${currentHumanLabel || activeUiModel}** sovradimensionato per 2 turni leggeri consecutivi (\`${route.lutRoute.archetypeLabelIt}\`) · Consigliato nel selettore: **${route.lutRoute.recommendedUiModel}**${altHint}${orchClause}.`
           }
         }
       });
@@ -278,6 +420,11 @@ async function main() {
           explicitUserTurnCount ?? prevRoute?.lastExplicitUserTurnCount ?? null,
         lastUserInput: promptText,
         lutSnoozed,
+        quotaWarningNotifiedBucket,
+        quotaFallbackSysNotifiedKey,
+        quotaUnknownModelAdvised,
+        quotaBothExhaustedAdvised,
+        lastObservedExhaustedSig: currentExhaustedSig,
         consecutiveOverprovisioned,
         tierHistory,
         mismatchCountInSession,
@@ -336,9 +483,13 @@ async function main() {
       if (activeUiModel && registry.lutCalibration?.calibratedAtMs) {
         const activeFamily = extractModelBaseFamily(activeUiModel);
         const calibratedMap = registry.lutCalibration.calibratedFamilies || {};
+        const allowClaudeCalibration = (registry.lutConfig?.providerFilter || 'all') !== 'gemini-ui';
+        const isTrackableUiFamily =
+          /^(?:gemini\b|orchestrator\b)/i.test(activeFamily) ||
+          (allowClaudeCalibration && /^claude\b/i.test(activeFamily));
         if (
           activeFamily &&
-          /^(?:gemini\b|orchestrator\b)/i.test(activeFamily) &&
+          isTrackableUiFamily &&
           !calibratedMap[activeFamily]
         ) {
           const rosterHasActiveFamily = (registry.availableRoster || []).some(
@@ -438,7 +589,7 @@ async function main() {
           'aggiornamento roster modelli';
         injectSteps.push({
           systemMessage: {
-            systemMessage: `[ADAPTIVE-ROUTER: CALIBRATE_MODEL_ROSTER_ONCE] Model roster changed or contains uncalibrated Gemini families (${uncalLabel}). Perform a one-time LUT calibration: (1) call swarm{action:"models"} and pass its JSON to 'model-router.mjs --sync-swarm-models', (2) consult official Google/Antigravity documentation (gemini_search_docs / search_web on antigravity.google or blog.google) ONCE for any uncalibrated Gemini family, and (3) save calibrated roles and R1..R6 targets via 'model-router.mjs --apply-calibration'.`
+            systemMessage: `[ADAPTIVE-ROUTER: CALIBRATE_MODEL_ROSTER_ONCE] Model roster changed or contains uncalibrated UI families (${uncalLabel}). Perform a one-time LUT calibration: (1) call swarm{action:"models"} and pass its JSON to 'model-router.mjs --sync-swarm-models', (2) consult official documentation (gemini_search_docs / search_web on antigravity.google, blog.google, or anthropic.com) ONCE for any uncalibrated Gemini or Claude family, and (3) save calibrated roles and R1..R6 targets via 'model-router.mjs --apply-calibration'.`
           }
         });
       }
@@ -474,9 +625,14 @@ async function main() {
           : '';
         const mixedNote = mixedHint.shouldSuggest ? ` (${mixedHint.reasonIt})` : '';
 
+        const hasDistinctSubagentUpgrade = subModel && subModel !== 'inherit';
+        const optionsPromptClause = hasDistinctSubagentUpgrade
+          ? `with max 4 options: '(Recommended) Esegui subito in 1-click tramite subagent ${subType} (Model: ${subModel})', 'Ho selezionato ${orchChoiceLabel} nel menu modello (auto-adattivo per tutta la sessione): procedi qui', 'Procedi comunque con ${activeLabel} per questo turno', 'Silenzia i suggerimenti LUT per questa sessione' (if chosen, run 'model-router.mjs --snooze-session ${convId}').`
+          : `with max 3 options (do NOT offer subagent delegation because Gemini subagent tiers are exhausted and Model: 'inherit' would inherit underprovisioned '${activeLabel}'): '(Recommended) Ho selezionato ${orchChoiceLabel} nel menu modello: procedi qui', 'Procedi comunque con ${activeLabel} per questo turno', 'Silenzia i suggerimenti LUT per questa sessione' (if chosen, run 'model-router.mjs --snooze-session ${convId}').`;
+
         injectSteps.push({
           systemMessage: {
-            systemMessage: `[ADAPTIVE-ROUTER MISMATCH: UNDERPROVISIONED_UI_MODEL] [LUT_ARCHETYPE: ${route.archetypeId}] Active UI model '${activeLabel}' is underprovisioned for '${archLabel}' (${route.reason}). LUT target: '${recUi}'${altUi ? ` (alt: '${altUi}')` : ''}${recOrch ? `, Orchestrator: '${recOrch}'` : ''}${mixedNote} — ${rationale}.${orchNote} BEFORE deep analysis or editing files, call ask_question in plain Italian opening with '[Plugin: adaptive-router]' (merge into a single ask_question if proactive-mentorship also triggers) stating active model '${activeLabel}' vs LUT target '${recUi}' and the 1-line Orchestrator benefit, with max 4 options: '(Recommended) Esegui subito in 1-click tramite subagent ${subType} (Model: ${subModel})', 'Ho selezionato ${orchChoiceLabel} nel menu modello (auto-adattivo per tutta la sessione): procedi qui', 'Procedi comunque con ${activeLabel} per questo turno', 'Silenzia i suggerimenti LUT per questa sessione' (if chosen, run 'model-router.mjs --snooze-session ${convId}').`
+            systemMessage: `[ADAPTIVE-ROUTER MISMATCH: UNDERPROVISIONED_UI_MODEL] [LUT_ARCHETYPE: ${route.archetypeId}] Active UI model '${activeLabel}' is underprovisioned for '${archLabel}' (${route.reason}). LUT target: '${recUi}'${altUi ? ` (alt: '${altUi}')` : ''}${recOrch ? `, Orchestrator: '${recOrch}'` : ''}${mixedNote} — ${rationale}.${orchNote} BEFORE deep analysis or editing files, call ask_question in plain Italian opening with '[Plugin: adaptive-router]' (merge into a single ask_question if proactive-mentorship also triggers) stating active model '${activeLabel}' vs LUT target '${recUi}'${recOrch ? ' and the 1-line Orchestrator benefit' : ''}, ${optionsPromptClause}`
           }
         });
       }

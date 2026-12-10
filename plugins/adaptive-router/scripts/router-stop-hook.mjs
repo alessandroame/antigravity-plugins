@@ -16,7 +16,12 @@ import { pathToFileURL } from 'node:url';
 import {
   discoverCapabilitiesFromTranscript,
   extractModelBaseFamily,
+  extractTerminalTranscriptErrorText,
+  isQuotaExhaustionError,
   isSubagentPromptOrTranscript,
+  recordProviderQuotaExhaustion,
+  resolveActiveUiModelFromTranscript,
+  sanitizeModelSelectionName,
   sliceLatestExplicitUserTurnJsonl
 } from '../core/router-engine.mjs';
 import {
@@ -75,14 +80,21 @@ async function main() {
       };
     }
 
-    if (transcriptPath && existsSync(transcriptPath) && !isSubagentPromptOrTranscript('', transcriptPath)) {
-      const rawJsonl = readFileSync(transcriptPath, 'utf-8');
-      const latestSlice = sliceLatestExplicitUserTurnJsonl(rawJsonl);
+    let rawJsonl = '';
+    let latestSlice = '';
+    const hasTranscript = Boolean(transcriptPath && existsSync(transcriptPath));
+    const isSubagent = hasTranscript ? isSubagentPromptOrTranscript('', transcriptPath) : false;
+    if (hasTranscript) {
+      rawJsonl = readFileSync(transcriptPath, 'utf-8');
+      latestSlice = sliceLatestExplicitUserTurnJsonl(rawJsonl);
+    }
+    if (hasTranscript && !isSubagent) {
       const res = discoverCapabilitiesFromTranscript(latestSlice, registry);
       registry = res.registry;
 
       if (res.newlyDiscoveredModels.length > 0 && registry.lutCalibration?.calibratedAtMs) {
         const calibratedMap = registry.lutCalibration.calibratedFamilies || {};
+        const allowClaudeCalibration = (registry.lutConfig?.providerFilter || 'all') !== 'gemini-ui';
         const hasRoster = Array.isArray(registry.availableRoster) && registry.availableRoster.length > 0;
         const rosterFamilies = hasRoster
           ? new Set(
@@ -93,16 +105,17 @@ async function main() {
                 .filter(Boolean)
             )
           : null;
-        const newGeminiFamilies = res.newlyDiscoveredModels
+        const newUiFamilies = res.newlyDiscoveredModels
           .map((m) => extractModelBaseFamily(m))
           .filter(
             (fam) =>
               fam &&
-              /^(?:gemini\b|orchestrator\b)/i.test(fam) &&
+              (/^(?:gemini\b|orchestrator\b)/i.test(fam) ||
+                (allowClaudeCalibration && /^claude\b/i.test(fam))) &&
               !calibratedMap[fam]
           );
-        if (newGeminiFamilies.length > 0) {
-          if (rosterFamilies && newGeminiFamilies.some((fam) => !rosterFamilies.has(fam))) {
+        if (newUiFamilies.length > 0) {
+          if (rosterFamilies && newUiFamilies.some((fam) => !rosterFamilies.has(fam))) {
             if (!registry.pendingRosterRefresh?.required) {
               registry.pendingRosterRefresh = {
                 required: true,
@@ -115,10 +128,10 @@ async function main() {
           const prevUncal = Array.isArray(registry.pendingDocCalibration?.uncalibratedFamilies)
             ? registry.pendingDocCalibration.uncalibratedFamilies
             : [];
-          const addedUncal = newGeminiFamilies.filter((fam) => !prevUncal.includes(fam));
+          const addedUncal = newUiFamilies.filter((fam) => !prevUncal.includes(fam));
           registry.pendingDocCalibration = {
             required: true,
-            uncalibratedFamilies: [...new Set([...prevUncal, ...newGeminiFamilies])],
+            uncalibratedFamilies: [...new Set([...prevUncal, ...newUiFamilies])],
             detectedAtMs: registry.pendingDocCalibration?.detectedAtMs || Date.now(),
             notifiedAtMs: addedUncal.length > 0 ? null : (registry.pendingDocCalibration?.notifiedAtMs ?? null),
             notifiedConversationIds:
@@ -131,6 +144,52 @@ async function main() {
         }
       }
       updated = true;
+    }
+
+    // Detect token/quota exhaustion errors on Stop (MAX_TOKEN_BUDGET_EXCEEDED, HTTP 429, RESOURCE_EXHAUSTED)
+    // across camelCase or snake_case terminationReason and terminal non-tool ERROR_MESSAGE transcript steps.
+    const rawTermReason = String(
+      payload.terminationReason || payload.termination_reason || ''
+    ).trim();
+    const upperTerm = rawTermReason.toUpperCase();
+    const shouldInspectTranscriptErr =
+      Boolean(latestSlice) && upperTerm !== 'NO_TOOL_CALL' && upperTerm !== 'USER_CANCELED';
+    const stopErrorText = [
+      typeof payload.error === 'string' ? payload.error : '',
+      shouldInspectTranscriptErr ? extractTerminalTranscriptErrorText(latestSlice) : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+    if (isQuotaExhaustionError(stopErrorText, rawTermReason)) {
+      const rawPayloadModel = sanitizeModelSelectionName(payload.modelName || payload.model || '');
+      const validPayloadModel =
+        rawPayloadModel && !/^(?:auto|none|default)$/i.test(rawPayloadModel) ? rawPayloadModel : null;
+      let routeStateModel = null;
+      if (!validPayloadModel && convId) {
+        const routeStatePath = join(analyticsDir, `.route_${convId}.json`);
+        if (existsSync(routeStatePath)) {
+          try {
+            const parsedRoute = JSON.parse(readFileSync(routeStatePath, 'utf-8'));
+            const candidate = sanitizeModelSelectionName(parsedRoute?.activeUiModel || '');
+            if (candidate && !/^(?:auto|none|default)$/i.test(candidate)) {
+              routeStateModel = candidate;
+            }
+          } catch {
+            // Ignore unreadable route state
+          }
+        }
+      }
+      const failingModel =
+        validPayloadModel ||
+        (latestSlice ? resolveActiveUiModelFromTranscript(latestSlice) : null) ||
+        routeStateModel ||
+        (rawJsonl ? resolveActiveUiModelFromTranscript(rawJsonl) : null);
+      if (failingModel) {
+        registry = recordProviderQuotaExhaustion(registry, failingModel, {
+          reason: payload.terminationReason || 'stop_hook_quota_error'
+        });
+        updated = true;
+      }
     }
 
     if (updated) {

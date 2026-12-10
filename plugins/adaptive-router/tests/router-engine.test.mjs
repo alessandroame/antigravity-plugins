@@ -10,21 +10,28 @@ import {
   applyOfficialDocsCalibration,
   classifyPromptRoute,
   cleanPollutedModelRegistry,
+  clearProviderQuotaExhaustion,
   createDefaultCapabilityRegistry,
   discoverCapabilitiesFromTranscript,
   evaluateMixedSessionOrchestratorHint,
+  evaluateProviderQuotaPools,
   evaluateUiModelAlignment,
   extractExplicitReasoningMode,
   extractLatestTurnSettingsChange,
   extractModelBaseFamily,
+  extractModelProvider,
   formatHumanModelLabel,
   importSwarmModelsCatalog,
   inferModeCapability,
   inferModelCapability,
+  isQuotaExhaustionError,
   normalizeCanonicalModelId,
+  normalizeProviderFilter,
   normalizeRoleClass,
+  recordProviderQuotaExhaustion,
   resolveActiveUiModelFromTranscript,
   resolveLutRoute,
+  resolveRuntimeModelSlug,
   resolveSafeSubagentModel,
   sanitizeModelSelectionName
 } from '../core/router-engine.mjs';
@@ -2062,6 +2069,1225 @@ describe('Adaptive Model & Effort Router Engine', () => {
       );
       assert.ok(Array.isArray(hTurn2.injectSteps));
       assert.match(hTurn2.injectSteps[0].systemMessage.systemMessage, /UNDERPROVISIONED_UI_MODEL/);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('integrates Claude Opus 5.5 and Claude Sonnet 5.5 in the unified LUT and enforces cross-provider quota fallback across PreInvocation, Stop, and subagents', () => {
+    assert.equal(extractModelProvider('Claude Opus 5.5 (High)'), 'claude');
+    assert.equal(extractModelProvider('claude-sonnet-5-5-medium'), 'claude');
+    assert.equal(extractModelProvider('Gemini 4 Neon (Medium)'), 'gemini');
+    assert.equal(extractModelProvider('Orchestrator (Carbon)'), 'gemini');
+    assert.equal(resolveRuntimeModelSlug('Claude Opus 5.5 (High)'), 'claude-opus-5-5-high');
+    assert.equal(resolveRuntimeModelSlug('Claude Sonnet 5.5 (Medium)'), 'claude-sonnet-5-5-medium');
+    assert.equal(resolveRuntimeModelSlug('Orchestrator (Carbon)'), 'gemini-pro-orchestrator');
+    assert.equal(isQuotaExhaustionError('HTTP 429 RESOURCE_EXHAUSTED: quota exceeded'), true);
+    assert.equal(isQuotaExhaustionError('Error code: 429'), true);
+    assert.equal(isQuotaExhaustionError('', 'MAX_TOKEN_BUDGET_EXCEEDED'), true);
+    assert.equal(isQuotaExhaustionError('SyntaxError: Unexpected token at parser.mjs:429'), false);
+    assert.equal(isQuotaExhaustionError('{"step_index":429,"output_tokens":429}'), false);
+
+    const nowMs = Date.parse('2026-12-10T03:15:00Z');
+    const multiProviderSwarm = {
+      models: [
+        'claude-opus-5-5-low',
+        'claude-opus-5-5-medium',
+        'claude-opus-5-5-high',
+        'claude-sonnet-5-5-low',
+        'claude-sonnet-5-5-medium',
+        'claude-sonnet-5-5-high',
+        'gemini-4-hydrogen-low',
+        'gemini-4-neon-medium',
+        'gemini-4-carbon-high',
+        'gemini-pro-orchestrator'
+      ],
+      display_names: {
+        'claude-opus-5-5-low': 'Claude Opus 5.5 (Low)',
+        'claude-opus-5-5-medium': 'Claude Opus 5.5 (Medium)',
+        'claude-opus-5-5-high': 'Claude Opus 5.5 (High)',
+        'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
+        'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
+        'claude-sonnet-5-5-high': 'Claude Sonnet 5.5 (High)',
+        'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
+        'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+        'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+        'gemini-pro-orchestrator': 'Orchestrator (Carbon)'
+      },
+      quotas: {
+        'claude-opus-5-5-high': { quota_remaining: '100%', quota_resets: '2026-12-10T07:07:31Z' },
+        'claude-sonnet-5-5-medium': { quota_remaining: '100%', quota_resets: '2026-12-10T07:07:31Z' },
+        'gemini-4-hydrogen-low': { quota_remaining: '0%', quota_resets: '2026-12-10T06:00:40Z' },
+        'gemini-4-neon-medium': { quota_remaining: '0%', quota_resets: '2026-12-10T06:00:40Z' },
+        'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2026-12-10T06:00:40Z' },
+        'gemini-pro-orchestrator': { quota_remaining: '0%', quota_resets: '2026-12-10T06:00:40Z' }
+      }
+    };
+
+    let reg = createDefaultCapabilityRegistry();
+    const imported = importSwarmModelsCatalog(reg, multiProviderSwarm, { providerFilter: 'all' });
+    reg = applyOfficialDocsCalibration(imported.registry, {
+      sourceDocs: ['antigravity.google/docs/models', 'anthropic.com/claude'],
+      calibratedFamilies: {
+        'Claude Opus 5.5': {
+          roleClass: 'FRONTIER_HEAVYWEIGHT',
+          officialSummaryIt: 'Modello frontier Anthropic per architettura multi-file e ragionamento complesso.'
+        },
+        'Claude Sonnet 5.5': {
+          roleClass: 'EFFICIENT_CODING',
+          officialSummaryIt: 'Modello coding rapido ed efficiente con pool di quota indipendente.'
+        },
+        'Gemini 4 Hydrogen': { roleClass: 'FAST_EXECUTION', officialSummaryIt: 'Veloce.' },
+        'Gemini 4 Neon': { roleClass: 'EFFICIENT_CODING', officialSummaryIt: 'Coding.' },
+        'Gemini 4 Carbon': { roleClass: 'FRONTIER_HEAVYWEIGHT', officialSummaryIt: 'Architettura.' },
+        'Orchestrator (Carbon)': { roleClass: 'DYNAMIC_ORCHESTRATOR', officialSummaryIt: 'Orch.' }
+      }
+    });
+
+    assert.equal(reg.pendingDocCalibration.required, false);
+
+    // Emergency Claude failover works even when lutConfig.providerFilter === 'gemini-ui' thanks to liveQuotas catalog
+    const geminiOnlyUiReg = importSwarmModelsCatalog(
+      createDefaultCapabilityRegistry(),
+      multiProviderSwarm,
+      { providerFilter: 'gemini-ui' }
+    ).registry;
+    const geminiOnlyFallback = resolveLutRoute('R5_MULTI_FILE_REFACTOR', geminiOnlyUiReg, 'Orchestrator (Carbon)', {
+      nowMs
+    });
+    assert.equal(geminiOnlyFallback.switchAction, 'QUOTA_FALLBACK_SWITCH');
+    assert.equal(geminiOnlyFallback.recommendedUiModel, 'Claude Opus 5.5 (High)');
+    assert.ok(reg.availableRoster.includes('claude-opus-5-5-high'));
+    assert.ok(reg.availableRoster.includes('claude-sonnet-5-5-medium'));
+
+    const poolsExhausted = evaluateProviderQuotaPools(reg, nowMs);
+    assert.equal(poolsExhausted.gemini.state, 'EXHAUSTED');
+    assert.equal(poolsExhausted.claude.state, 'OK');
+    assert.equal(poolsExhausted.claude.remainingPct, 100);
+
+    // 1. With Gemini pool at 0%, R4 promotes Claude Sonnet 5.5 (Medium), R6 promotes Claude Opus 5.5 (High),
+    //    even Orchestrator (Carbon) triggers QUOTA_FALLBACK_SWITCH, and subagent circuit-breaks to 'inherit'
+    const r4Fallback = resolveLutRoute('R4_SINGLE_MODULE_DEV', reg, 'gemini-4-neon-medium', { nowMs });
+    assert.equal(r4Fallback.recommendedUiModel, 'Claude Sonnet 5.5 (Medium)');
+    assert.equal(r4Fallback.recommendedModelSlug, 'claude-sonnet-5-5-medium');
+    assert.equal(r4Fallback.switchAction, 'QUOTA_FALLBACK_SWITCH');
+    assert.equal(r4Fallback.executionSubagentModel, 'inherit');
+    assert.equal(r4Fallback.quotaFallback.active, true);
+    assert.equal(r4Fallback.quotaFallback.state, 'EXHAUSTED');
+
+    const r6OnOrchExhausted = resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', reg, 'Orchestrator (Carbon)', { nowMs });
+    assert.equal(r6OnOrchExhausted.recommendedUiModel, 'Claude Opus 5.5 (High)');
+    assert.equal(r6OnOrchExhausted.recommendedModelSlug, 'claude-opus-5-5-high');
+    assert.equal(r6OnOrchExhausted.switchAction, 'QUOTA_FALLBACK_SWITCH');
+    assert.equal(r6OnOrchExhausted.executionSubagentModel, 'inherit');
+
+    // Once user switches UI to Claude Opus 5.5 (High), R6 is aligned (switchAction: 'NONE') and subagent stays 'inherit'
+    const r6OnClaude = resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', reg, 'Claude Opus 5.5 (High)', { nowMs });
+    assert.equal(r6OnClaude.switchAction, 'NONE');
+    assert.equal(r6OnClaude.executionSubagentModel, 'inherit');
+
+    // 2. Once Gemini's quota_resets timestamp passes (06:05Z > 06:00:40Z), Gemini automatically recovers to 100% OK!
+    const afterResetMs = Date.parse('2026-12-10T06:05:00Z');
+    const poolsRecovered = evaluateProviderQuotaPools(reg, afterResetMs);
+    assert.equal(poolsRecovered.gemini.state, 'OK');
+    assert.equal(poolsRecovered.gemini.remainingPct, 100);
+    const r6AfterReset = resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', reg, 'Orchestrator (Carbon)', {
+      nowMs: afterResetMs
+    });
+    assert.equal(r6AfterReset.switchAction, 'NONE');
+    assert.equal(r6AfterReset.executionSubagentModel, 'pro');
+
+    // 3. End-to-end Stop hook quota error -> PreInvocation failover banner + debounced LOW_WARNING
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'adaptive-router-claude-fallback-'));
+    const STOP_HOOK_SCRIPT = join(__dirname, '..', 'scripts', 'router-stop-hook.mjs');
+    try {
+      const analyticsDir = join(tmpRoot, 'analytics');
+      const builtinDir = join(tmpRoot, 'builtin');
+      mkdirSync(analyticsDir, { recursive: true });
+      mkdirSync(builtinDir, { recursive: true });
+      writeFileSync(join(builtinDir, '.checksum'), 'builtin:v1-claude-fb', 'utf-8');
+      const env = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_BUILTIN_DIR: builtinDir
+      };
+
+      const healthySwarmFile = join(tmpRoot, 'swarm-healthy.json');
+      writeFileSync(
+        healthySwarmFile,
+        JSON.stringify({
+          ...multiProviderSwarm,
+          quotas: {
+            'claude-opus-5-5-high': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-sonnet-5-5-medium': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-neon-medium': { quota_remaining: '8%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-carbon-high': { quota_remaining: '8%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        }),
+        'utf-8'
+      );
+      const calFile = join(tmpRoot, 'cal-multi.json');
+      writeFileSync(
+        calFile,
+        JSON.stringify({
+          sourceDocs: ['antigravity.google/docs/models', 'anthropic.com/claude'],
+          calibratedFamilies: reg.lutCalibration.calibratedFamilies
+        }),
+        'utf-8'
+      );
+      execFileSync(
+        process.execPath,
+        [CLI_SCRIPT, '--sync-swarm-models', healthySwarmFile, '--apply-calibration', calFile],
+        { env, encoding: 'utf-8' }
+      );
+
+      // Preventive LOW_WARNING (8% <= 10%) fires once on Turn 1, then stays silent on Turn 2 in same 10% bucket
+      const warnTurn1 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-quota-warn',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'gemini-4-neon-medium',
+            lastUserInput: 'aggiungi un test unitario per parseQuotaRemainingPct'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(warnTurn1.injectSteps));
+      assert.match(
+        warnTurn1.injectSteps[0].systemMessage.metadata.user_markdown,
+        /Preavviso Quota.*Claude Sonnet 5\.5 \(Medium\)/
+      );
+
+      const warnTurn2 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-quota-warn',
+            invocationNum: 0,
+            initialNumSteps: 5,
+            modelName: 'gemini-4-neon-medium',
+            lastUserInput: 'aggiungi un test unitario per resolveRuntimeModelSlug'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.deepEqual(warnTurn2, {});
+
+      // Non-quota Stop hook error with step_index: 429 and file content mentioning RESOURCE_EXHAUSTED must NOT lock quota
+      const benignErrTranscript = join(tmpRoot, 'benign-err-transcript.jsonl');
+      writeFileSync(
+        benignErrTranscript,
+        [
+          JSON.stringify({
+            step_index: 428,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            content: '<USER_REQUEST>leggi file</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 429,
+            type: 'GENERIC',
+            status: 'DONE',
+            content: 'const DOC = "RESOURCE_EXHAUSTED at line 429";'
+          }),
+          JSON.stringify({
+            step_index: 430,
+            type: 'GENERIC',
+            status: 'ERROR',
+            error: 'SyntaxError at router.mjs:429:12'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-quota-warn',
+          modelName: 'gemini-4-carbon-high',
+          transcriptPath: benignErrTranscript,
+          terminationReason: 'ERROR',
+          error: 'Command failed at line 429'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const statusBeforeRealQuotaErr = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(statusBeforeRealQuotaErr.quotaPools.gemini.state, 'LOW_WARNING');
+
+      // Preserve explicit --provider-filter gemini-ui across subsequent --sync-swarm-models calls without flags
+      execFileSync(
+        process.execPath,
+        [CLI_SCRIPT, '--sync-swarm-models', healthySwarmFile, '--provider-filter', 'gemini-ui'],
+        { env, encoding: 'utf-8' }
+      );
+      const preservedFilterOut = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--sync-swarm-models', healthySwarmFile], {
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.equal(preservedFilterOut.providerFilter, 'gemini-ui');
+
+      // Restore 'all' filter before simulating real runtime token exhaustion captured by Stop hook
+      execFileSync(
+        process.execPath,
+        [CLI_SCRIPT, '--sync-swarm-models', healthySwarmFile, '--provider-filter', 'all'],
+        { env, encoding: 'utf-8' }
+      );
+
+      // Simulate runtime token exhaustion captured by Stop hook (MAX_TOKEN_BUDGET_EXCEEDED / 429)
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-quota-warn',
+          modelName: 'gemini-4-carbon-high',
+          terminationReason: 'ERROR',
+          error: 'HTTP 429 RESOURCE_EXHAUSTED: Gemini token quota exceeded'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+
+      // Next PreInvocation turn immediately activates QUOTA_FALLBACK_ACTIVE -> Claude Opus 5.5 (High)
+      const failoverTurn = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-quota-warn',
+            invocationNum: 0,
+            initialNumSteps: 9,
+            modelName: 'gemini-4-carbon-high',
+            lastUserInput: 'fai un audit approfondito sul piano architetturale'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(failoverTurn.injectSteps));
+      const fallbackStep = failoverTurn.injectSteps.find((s) =>
+        /QUOTA_FALLBACK_ACTIVE/.test(s.systemMessage?.systemMessage || '')
+      );
+      assert.ok(fallbackStep, 'Expected QUOTA_FALLBACK_ACTIVE step in injectSteps');
+      assert.match(fallbackStep.systemMessage.systemMessage, /claude-opus-5-5-high/);
+      assert.match(
+        fallbackStep.systemMessage.metadata.user_markdown,
+        /Fallback Quota.*Claude Opus 5\.5 \(High\)/
+      );
+
+      // CLI --clear-quota-exhausted clears runtime lock cleanly
+      const clearedOut = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'gemini'], {
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.equal(clearedOut.quotaExhaustedCleared, true);
+      assert.equal(clearedOut.quotaPools.gemini.state, 'LOW_WARNING');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('guards all 7 Red-Team quota failover invariants: modelName="auto" Turn-2 429, no Orchestrator hint on 0% Gemini, no inherit fake-upgrade, BOTH_EXHAUSTED, Claude->Gemini failover, retired slug pruning, and --scan time-travel immunity', () => {
+    const STOP_HOOK_SCRIPT = join(__dirname, '..', 'scripts', 'router-stop-hook.mjs');
+
+    // A. Short direct audit prompt ("fai un audit sul lavoro svolto") classifies as HIGH (R6_DEEP_ARCH_TRADEOFF)
+    const shortAuditRoute = classifyPromptRoute('fai un audit sul lavoro svolto');
+    assert.equal(shortAuditRoute.tier, 'HIGH');
+    assert.equal(shortAuditRoute.archetypeId, 'R6_DEEP_ARCH_TRADEOFF');
+
+    // B. Pruning retired slugs in importSwarmModelsCatalog + 6h safety TTL when quota_resets is omitted + -tiered- merge
+    const baseNow = Date.parse('2026-12-10T04:00:00Z');
+    let staleReg = createDefaultCapabilityRegistry();
+    staleReg.liveQuotas = {
+      'gemini-3.8-flash-low': { quota_remaining: '0%' },
+      'gemini-4-argon-medium': { quota_remaining: '0%' }
+    };
+    staleReg.swarmDisplayNames = {
+      'gemini-3.8-flash-low': 'Gemini 3.8 Flash (Low)'
+    };
+    staleReg.models['gemini-4-hydrogen-tiered-high'] = {
+      displayName: 'gemini-4-hydrogen-tiered-high',
+      tier: 'HIGH',
+      effort: 'high',
+      source: 'auto-discovered',
+      samples: 4,
+      avgDurationMs: 50000,
+      avgOutputTokens: 1200,
+      errorRate: 0
+    };
+
+    const syncedRes = importSwarmModelsCatalog(
+      staleReg,
+      {
+        models: ['gemini-4-neon-medium', 'claude-sonnet-5-5-medium', 'claude-opus-5-5-high'],
+        display_names: {
+          'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+          'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
+          'claude-opus-5-5-high': 'Claude Opus 5.5 (High)'
+        },
+        quotas: {
+          'gemini-4-neon-medium': { quota_remaining: '0%' }, // missing quota_resets!
+          'claude-sonnet-5-5-medium': { quota_remaining: '100%', quota_resets: '2026-12-10T08:00:00Z' },
+          'claude-opus-5-5-high': { quota_remaining: '100%', quota_resets: '2026-12-10T08:00:00Z' }
+        }
+      },
+      { providerFilter: 'all', nowMs: baseNow }
+    );
+    const cleanedSynced = cleanPollutedModelRegistry(syncedRes.registry);
+    assert.ok(!cleanedSynced.liveQuotas['gemini-3.8-flash-low'], 'Retired slug must be pruned from liveQuotas');
+    assert.ok(!cleanedSynced.models['gemini-4-hydrogen-tiered-high'], '-tiered- slug must merge into human label');
+    assert.equal(cleanedSynced.models['gemini 4 hydrogen (high)'].samples, 4);
+
+    // Within 6h, missing quota_resets keeps Gemini EXHAUSTED; after > 6h safety TTL, it self-heals to 100% OK
+    assert.equal(evaluateProviderQuotaPools(cleanedSynced, baseNow + 3600_000).gemini.state, 'EXHAUSTED');
+    assert.equal(evaluateProviderQuotaPools(cleanedSynced, baseNow + 7 * 3600_000).gemini.state, 'OK');
+
+    // C. Reverse failover (Claude EXHAUSTED -> promotes Gemini 4 / Orchestrator) & BOTH_EXHAUSTED
+    let reverseReg = recordProviderQuotaExhaustion(cleanedSynced, 'claude-opus-5-5-high', {
+      nowMs: baseNow + 7 * 3600_000
+    });
+    const revR6 = resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', reverseReg, 'Claude Opus 5.5 (High)', {
+      nowMs: baseNow + 7 * 3600_000
+    });
+    assert.equal(revR6.switchAction, 'QUOTA_FALLBACK_SWITCH');
+    assert.equal(revR6.quotaFallback.targetProvider, 'gemini');
+    assert.match(revR6.quotaFallback.fallbackUiModel, /Gemini 4/);
+
+    let bothExhaustedReg = recordProviderQuotaExhaustion(reverseReg, 'gemini-4-neon-medium', {
+      nowMs: baseNow + 7 * 3600_000
+    });
+    const bothR6 = resolveLutRoute('R6_DEEP_ARCH_TRADEOFF', bothExhaustedReg, 'Gemini 4 Neon (Low)', {
+      nowMs: baseNow + 7 * 3600_000
+    });
+    assert.equal(bothR6.switchAction, 'QUOTA_BOTH_EXHAUSTED');
+    assert.equal(bothR6.quotaFallback.state, 'BOTH_EXHAUSTED');
+    assert.equal(bothR6.executionSubagentModel, 'inherit');
+    assert.equal(
+      resolveSafeSubagentModel('HIGH', bothExhaustedReg, {
+        activeUiModel: 'Gemini 4 Carbon (High)',
+        nowMs: baseNow + 7 * 3600_000
+      }),
+      'inherit'
+    );
+
+    // D. Mixed-session hint must NEVER recommend Orchestrator when Gemini pool is EXHAUSTED and user is on Claude
+    const mixedOnClaude = evaluateMixedSessionOrchestratorHint({
+      tierHistory: [
+        { tier: 'HIGH', archetypeId: 'R6_DEEP_ARCH_TRADEOFF' },
+        { tier: 'LOW', archetypeId: 'R2_QUICK_LOOKUP_MICROEDIT' }
+      ],
+      mismatchCountInSession: 2,
+      currentRoute: classifyPromptRoute('dove si trova validate.mjs?', {
+        registry: cleanedSynced,
+        activeUiModel: 'Claude Opus 5.5 (High)',
+        nowMs: baseNow
+      }),
+      activeUiModel: 'Claude Opus 5.5 (High)',
+      registry: cleanedSynced,
+      nowMs: baseNow
+    });
+    assert.equal(mixedOnClaude.shouldSuggest, false);
+
+    // E. End-to-end hooks: P0-1 (Stop hook with modelName="auto" & Turn-2 pre-response 429),
+    //    P1-1 (no Orchestrator in 2nd lightweight turn on Claude), P1-2 (no Model: inherit fake upgrade),
+    //    and P2-1 (--scan historical swarm time-travel immunity)
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'adaptive-router-redteam-'));
+    try {
+      const analyticsDir = join(tmpRoot, 'analytics');
+      const brainDir = join(tmpRoot, 'brain');
+      const builtinDir = join(tmpRoot, 'builtin');
+      const oldConvDir = join(brainDir, 'zzz-historical-conv', '.system_generated', 'logs');
+      const liveConvDir = join(brainDir, 'conv-auto-429', '.system_generated', 'logs');
+      mkdirSync(analyticsDir, { recursive: true });
+      mkdirSync(builtinDir, { recursive: true });
+      mkdirSync(oldConvDir, { recursive: true });
+      mkdirSync(liveConvDir, { recursive: true });
+      writeFileSync(join(builtinDir, '.checksum'), 'builtin:v1-rt', 'utf-8');
+
+      const env = {
+        ...process.env,
+        ANTIGRAVITY_ANALYTICS_DIR: analyticsDir,
+        ANTIGRAVITY_BRAIN_DIR: brainDir,
+        ANTIGRAVITY_BUILTIN_DIR: builtinDir
+      };
+
+      const swarmFile = join(tmpRoot, 'swarm.json');
+      writeFileSync(
+        swarmFile,
+        JSON.stringify({
+          models: [
+            'gemini-4-hydrogen-low',
+            'gemini-4-carbon-high',
+            'claude-sonnet-5-5-low',
+            'claude-opus-5-5-high'
+          ],
+          display_names: {
+            'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
+            'claude-opus-5-5-high': 'Claude Opus 5.5 (High)'
+          },
+          quotas: {
+            'gemini-4-hydrogen-low': { quota_remaining: '50%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-carbon-high': { quota_remaining: '50%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-sonnet-5-5-low': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-opus-5-5-high': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        }),
+        'utf-8'
+      );
+      const calFile = join(tmpRoot, 'cal.json');
+      writeFileSync(
+        calFile,
+        JSON.stringify({
+          sourceDocs: ['antigravity.google', 'anthropic.com'],
+          calibratedFamilies: {
+            'Gemini 4 Hydrogen': { roleClass: 'FAST_EXECUTION', officialSummaryIt: 'Hydrogen.' },
+            'Gemini 4 Carbon': { roleClass: 'FRONTIER_HEAVYWEIGHT', officialSummaryIt: 'Carbon.' },
+            'Claude Sonnet 5.5': { roleClass: 'EFFICIENT_CODING', officialSummaryIt: 'Sonnet.' },
+            'Claude Opus 5.5': { roleClass: 'FRONTIER_HEAVYWEIGHT', officialSummaryIt: 'Opus.' }
+          }
+        }),
+        'utf-8'
+      );
+      execFileSync(
+        process.execPath,
+        [CLI_SCRIPT, '--sync-swarm-models', swarmFile, '--apply-calibration', calFile],
+        { env, encoding: 'utf-8' }
+      );
+
+      // P2-1: Historical transcript in brain/ contains an ancient Gemini-only swarm{action:"models"} output:
+      // scanBrainForCapabilities (--scan) MUST NOT overwrite today's Claude+Gemini availableRoster!
+      writeFileSync(
+        join(oldConvDir, 'transcript.jsonl'),
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            created_at: '2025-01-01T00:00:00Z',
+            content: '<USER_REQUEST>vecchia chat</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'GENERIC',
+            created_at: '2025-01-01T00:00:02Z',
+            content:
+              '{"models":["gemini-3.8-flash-low"],"display_names":{"gemini-3.8-flash-low":"Gemini 3.8 Flash (Low)"}}'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+      const scanRes = scanBrainForCapabilities({ brainDir, analyticsDir, builtinDir });
+      assert.ok(
+        scanRes.registry.availableRoster.includes('claude-opus-5-5-high'),
+        '--scan must never overwrite availableRoster from historical transcripts'
+      );
+
+      // P0-1: Turn 1 ran on Gemini 4 Carbon (High); Turn 2 crashes immediately with HTTP 429 BEFORE PLANNER_RESPONSE,
+      // and Stop hook receives modelName: "auto"!
+      const liveTranscript = join(liveConvDir, 'transcript.jsonl');
+      writeFileSync(
+        liveTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            created_at: '2026-12-10T03:00:00Z',
+            content: '<USER_REQUEST>primo turno</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            source: 'MODEL',
+            model: 'Gemini 4 Carbon (High)',
+            output_tokens: 300,
+            created_at: '2026-12-10T03:00:10Z'
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            created_at: '2026-12-10T03:01:00Z',
+            content: '<USER_REQUEST>fai un audit sul lavoro svolto</USER_REQUEST>'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-auto-429',
+          modelName: 'auto',
+          transcriptPath: liveTranscript,
+          terminationReason: 'ERROR',
+          error: 'HTTP 429 RESOURCE_EXHAUSTED: quota exceeded'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+
+      const statusAfterAuto429 = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(
+        statusAfterAuto429.quotaPools.gemini.state,
+        'EXHAUSTED',
+        'Stop hook must resolve active model across full transcript even when payload.modelName === "auto"'
+      );
+
+      // P1-2: User is now on Claude Sonnet 5.5 (Low) while Gemini is EXHAUSTED and sends an R6 audit prompt:
+      // PreInvocation MUST NOT recommend `subagent ... (Model: inherit)` as a fake 1-click upgrade!
+      const claudeLowAudit = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-claude-low-r6',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'claude-sonnet-5-5-low',
+            lastUserInput: 'fai un audit sul lavoro svolto'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(claudeLowAudit.injectSteps));
+      const upgradeSysMsg = claudeLowAudit.injectSteps[0].systemMessage.systemMessage;
+      assert.match(upgradeSysMsg, /UNDERPROVISIONED_UI_MODEL/);
+      assert.match(upgradeSysMsg, /\(Recommended\) Ho selezionato Claude Opus 5\.5 \(High\)/);
+      assert.doesNotMatch(upgradeSysMsg, /\(Recommended\) Esegui subito in 1-click tramite subagent/);
+
+      // P1-1: User is on Claude Opus 5.5 (High) for 2 consecutive lightweight R2 turns while Gemini is EXHAUSTED:
+      // 0-click downgrade banner must recommend Claude Sonnet 5.5 (Low) and MUST NOT suggest Orchestrator!
+      execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-claude-over',
+          invocationNum: 0,
+          initialNumSteps: 1,
+          modelName: 'claude-opus-5-5-high',
+          lastUserInput: 'dove si trova il file validate.mjs?'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const claudeLight2 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-claude-over',
+            invocationNum: 0,
+            initialNumSteps: 4,
+            modelName: 'claude-opus-5-5-high',
+            lastUserInput: 'correggi il typo nel titolo di README.md'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      const overMd = claudeLight2.injectSteps[0].systemMessage.metadata.user_markdown;
+      assert.match(overMd, /Claude Sonnet 5\.5 \(Low\)/);
+      assert.doesNotMatch(overMd, /Orchestrator/);
+
+      // Symmetry checks: (1) primaryUiModel calibrated to Claude never carries recommendedOrchestrator,
+      // (2) 2 lightweight turns on Gemini High while ONLY Claude is exhausted still fire downgrade + reset counter,
+      // (3) CLI --mark-quota-exhausted rejects invalid provider names with exit code 1.
+      const claudePrimaryReg = applyOfficialDocsCalibration(cleanedSynced, {
+        archetypeTargets: {
+          R6_DEEP_ARCH_TRADEOFF: {
+            primaryUiModel: 'Claude Opus 5.5 (High)',
+            alternativeUiModel: 'Claude Opus 5.5 (Medium)',
+            subagentModel: 'pro',
+            subagentType: 'research'
+          }
+        }
+      });
+      const claudePrimaryR6 = resolveLutRoute(
+        'R6_DEEP_ARCH_TRADEOFF',
+        claudePrimaryReg,
+        'Claude Sonnet 5.5 (Low)',
+        { nowMs: baseNow }
+      );
+      assert.equal(claudePrimaryR6.recommendedOrchestrator, null);
+
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], {
+        env,
+        encoding: 'utf-8'
+      });
+      execFileSync(process.execPath, [CLI_SCRIPT, '--mark-quota-exhausted', 'claude'], {
+        env,
+        encoding: 'utf-8'
+      });
+      execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-gem-over-claude-zero',
+          invocationNum: 0,
+          initialNumSteps: 1,
+          modelName: 'gemini-4-carbon-high',
+          lastUserInput: 'dove si trova il file validate.mjs?'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const gemLight2 = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-gem-over-claude-zero',
+            invocationNum: 0,
+            initialNumSteps: 4,
+            modelName: 'gemini-4-carbon-high',
+            lastUserInput: 'correggi il typo nel titolo di README.md'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(gemLight2.injectSteps));
+      assert.match(
+        gemLight2.injectSteps[0].systemMessage.metadata.user_markdown,
+        /Orchestrator \(Carbon\)/
+      );
+
+      assert.throws(() => {
+        execFileSync(process.execPath, [CLI_SCRIPT, '--mark-quota-exhausted', 'unknown-provider'], {
+          env,
+          encoding: 'utf-8'
+        });
+      });
+
+      // Additional checks: (4) subagent tiers ('pro', 'flash', 'flash_lite') resolve to 'gemini',
+      // (5) --clear-quota-exhausted accepts model slugs and rejects typos ('gemni') instead of wiping 'all',
+      // (6) evaluateUiModelAlignment recommends Gemini when Claude is EXHAUSTED,
+      // (7) Turn-1 modelName="auto" emits BOTH_EXHAUSTED banner when both pools are 0% and QUOTA_FALLBACK_ACTIVE when Gemini is 0%,
+      // (8) external tool step HTTP 429 (type: GENERIC / tool: run_command) never locks LLM quota.
+      assert.equal(extractModelProvider('pro'), 'gemini');
+      assert.equal(extractModelProvider('flash'), 'gemini');
+      assert.equal(extractModelProvider('flash_lite'), 'gemini');
+
+      const alignClaudeZero = evaluateUiModelAlignment(
+        'HIGH',
+        'Claude Sonnet 5.5 (Low)',
+        reverseReg,
+        { nowMs: baseNow + 7 * 3600_000 }
+      );
+      assert.match(alignClaudeZero.recommendation, /Gemini 4 Carbon/);
+
+      assert.throws(() => {
+        execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'gemni'], {
+          env,
+          encoding: 'utf-8'
+        });
+      });
+      const clearBySlug = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [CLI_SCRIPT, '--clear-quota-exhausted', 'claude-opus-5-5-high'],
+          { env, encoding: 'utf-8' }
+        )
+      );
+      assert.equal(clearBySlug.target, 'claude');
+      assert.equal(clearBySlug.quotaPools.claude.state, 'OK');
+
+      // External tool HTTP 429 inside transcript must NOT lock Gemini quota on Stop hook
+      const tool429Transcript = join(tmpRoot, 'tool-429.jsonl');
+      writeFileSync(
+        tool429Transcript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            content: '<USER_REQUEST>chiama gh api</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            source: 'MODEL',
+            model: 'Gemini 4 Carbon (High)'
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: 'GENERIC',
+            tool: 'run_command',
+            status: 'ERROR',
+            error: 'gh api failed: HTTP 429 rate limit exceeded'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], {
+        env,
+        encoding: 'utf-8'
+      });
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-tool-429',
+          modelName: 'auto',
+          transcriptPath: tool429Transcript,
+          terminationReason: 'ERROR',
+          error: ''
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const afterTool429 = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(afterTool429.quotaPools.gemini.state, 'OK');
+
+      // Turn-1 modelName="auto" with Gemini EXHAUSTED -> includes QUOTA_FALLBACK_ACTIVE; with BOTH EXHAUSTED -> emits Quote Esaurite
+      execFileSync(process.execPath, [CLI_SCRIPT, '--mark-quota-exhausted', 'pro'], {
+        env,
+        encoding: 'utf-8'
+      });
+      const autoTurn1GemZero = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-auto-t1-gem0',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'auto',
+            lastUserInput: 'fai un audit sul lavoro svolto'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.match(autoTurn1GemZero.injectSteps[0].systemMessage.systemMessage, /QUOTA_FALLBACK_ACTIVE/);
+
+      execFileSync(process.execPath, [CLI_SCRIPT, '--mark-quota-exhausted', 'claude'], {
+        env,
+        encoding: 'utf-8'
+      });
+      const autoTurn1BothZero = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-auto-t1-both0',
+            invocationNum: 0,
+            initialNumSteps: 1,
+            modelName: 'auto',
+            lastUserInput: 'fai un audit sul lavoro svolto'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.match(
+        autoTurn1BothZero.injectSteps[0].systemMessage.metadata.user_markdown,
+        /Quote Esaurite/
+      );
+
+      // Final invariants: (9) Provider-affinity consistency when Claude is selected while Gemini is healthy (> 0%),
+      // (10) clearProviderQuotaExhaustion clears synced 0% liveQuotas entries too,
+      // (11) Single-provider Gemini-only catalog at 0% triggers QUOTA_BOTH_EXHAUSTED without recommending unavailable Claude,
+      // (12) Malformed resetsIso falls back to valid ISO timestamp, and snake_case/omitted terminationReason catches terminal ERROR_MESSAGE.
+      const healthyMultiReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-carbon-high', 'claude-sonnet-5-5-low', 'claude-opus-5-5-high'],
+          display_names: {
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
+            'claude-opus-5-5-high': 'Claude Opus 5.5 (High)'
+          },
+          quotas: {
+            'gemini-4-carbon-high': { quota_remaining: '90%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-sonnet-5-5-low': { quota_remaining: '95%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-opus-5-5-high': { quota_remaining: '95%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      const claudeAffinityRoute = classifyPromptRoute('fai un audit sul lavoro svolto', {
+        registry: healthyMultiReg,
+        activeUiModel: 'Claude Sonnet 5.5 (Low)',
+        nowMs: baseNow
+      });
+      assert.equal(claudeAffinityRoute.lutRoute.recommendedUiModel, 'Claude Opus 5.5 (High)');
+      assert.equal(claudeAffinityRoute.subagentModel, 'inherit');
+      assert.match(claudeAffinityRoute.alignment.recommendation, /Claude Opus 5\.5 \(High\)/);
+
+      // Clear synced 0% liveQuotas entry in cleanedSynced
+      const clearedFromLiveZero = clearProviderQuotaExhaustion(cleanedSynced, 'gemini');
+      assert.equal(evaluateProviderQuotaPools(clearedFromLiveZero, baseNow).gemini.state, 'OK');
+
+      // Single-provider Gemini-only catalog at 0% (no Claude in catalog at all)
+      const singleProvZeroReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-hydrogen-low', 'gemini-4-carbon-high'],
+          display_names: {
+            'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)'
+          },
+          quotas: {
+            'gemini-4-hydrogen-low': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'gemini-ui', nowMs: baseNow }
+      ).registry;
+      const singleProvRoute = classifyPromptRoute('fai un audit sul lavoro svolto', {
+        registry: singleProvZeroReg,
+        activeUiModel: 'Gemini 4 Hydrogen (Low)',
+        nowMs: baseNow
+      });
+      assert.equal(singleProvRoute.lutRoute.switchAction, 'QUOTA_BOTH_EXHAUSTED');
+      assert.doesNotMatch(singleProvRoute.alignment.recommendation, /Claude/);
+
+      // Malformed resetsIso sanitized to valid ISO string
+      const malformedResetReg = recordProviderQuotaExhaustion(
+        createDefaultCapabilityRegistry(),
+        'gemini',
+        { nowMs: baseNow, resetsIso: 'not-a-valid-date' }
+      );
+      assert.ok(Number.isFinite(Date.parse(malformedResetReg.providerQuotaState.gemini.resetsIso)));
+
+      // Omitted terminationReason with terminal ERROR_MESSAGE step in transcript locks pool on Stop hook
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], {
+        env,
+        encoding: 'utf-8'
+      });
+      const errMsgStepTranscript = join(tmpRoot, 'errmsg-step.jsonl');
+      writeFileSync(
+        errMsgStepTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            content: '<USER_REQUEST>test</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            source: 'MODEL',
+            model: 'Claude Opus 5.5 (High)'
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: 'ERROR_MESSAGE',
+            source: 'SYSTEM',
+            errorMessage: 'RESOURCE_EXHAUSTED: token quota reached'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-errmsg-step',
+          modelName: 'auto',
+          transcriptPath: errMsgStepTranscript
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const afterErrMsgStep = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(afterErrMsgStep.quotaPools.claude.state, 'EXHAUSTED');
+
+      // (13) Retry UI / Reactive Wakeup on identical user turn count & prompt right after Stop-hook 429 STILL emits QUOTA_FALLBACK_ACTIVE!
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], {
+        env,
+        encoding: 'utf-8'
+      });
+      const retryTranscript = join(tmpRoot, 'retry-429.jsonl');
+      writeFileSync(
+        retryTranscript,
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>fai un audit sul lavoro svolto</USER_REQUEST>'
+        }) + '\n',
+        'utf-8'
+      );
+      // Initial PreInvocation before 429
+      execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-ui-retry',
+          invocationNum: 0,
+          initialNumSteps: 1,
+          modelName: 'gemini-4-carbon-high',
+          transcriptPath: retryTranscript,
+          lastUserInput: 'fai un audit sul lavoro svolto'
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      // Stop hook records CORTEX_STEP_TYPE_ERROR_MESSAGE with content field
+      writeFileSync(
+        retryTranscript,
+        [
+          JSON.stringify({
+            step_index: 0,
+            type: 'USER_INPUT',
+            source: 'USER_EXPLICIT',
+            content: '<USER_REQUEST>fai un audit sul lavoro svolto</USER_REQUEST>'
+          }),
+          JSON.stringify({
+            step_index: 1,
+            type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+            source: 'SYSTEM',
+            content: 'HTTP 429 RESOURCE_EXHAUSTED: Gemini quota reached'
+          })
+        ].join('\n') + '\n',
+        'utf-8'
+      );
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-ui-retry',
+          modelName: 'auto',
+          transcriptPath: retryTranscript
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      // User clicks Retry (same USER_EXPLICIT count = 1, same lastUserInput) -> PreInvocation MUST fire QUOTA_FALLBACK_ACTIVE!
+      const retryPreOut = JSON.parse(
+        execFileSync(process.execPath, [PRE_HOOK_SCRIPT], {
+          input: JSON.stringify({
+            conversationId: 'conv-ui-retry',
+            invocationNum: 0,
+            initialNumSteps: 2,
+            modelName: 'gemini-4-carbon-high',
+            transcriptPath: retryTranscript,
+            lastUserInput: 'fai un audit sul lavoro svolto'
+          }),
+          env,
+          encoding: 'utf-8'
+        })
+      );
+      assert.ok(Array.isArray(retryPreOut.injectSteps), 'Retry after 429 must emit failover step');
+      assert.match(retryPreOut.injectSteps[0].systemMessage.systemMessage, /QUOTA_FALLBACK_ACTIVE/);
+
+      // (14) Heterogeneous intra-provider quotas in a full multi-provider catalog (Gemini=0%, Opus=0% reset 05:00Z, Sonnet=85% reset 08:00Z):
+      // - User on Sonnet Medium (85%) gets state='OK' (NO false 85% LOW_WARNING!).
+      // - User on Gemini (0%) on R6 skips exhausted Opus (0%) and promotes healthy Claude Sonnet 5.5 (High) in BOTH recommendedUiModel AND quotaFallback.fallbackModelSlug!
+      // - Fresh swarm sync with Sonnet=85% & Opus=0% clears stale pool-wide providerQuotaState.claude!
+      const priorLockedClaude = recordProviderQuotaExhaustion(createDefaultCapabilityRegistry(), 'claude', {
+        nowMs: baseNow
+      });
+      const heteroMultiReg = importSwarmModelsCatalog(
+        priorLockedClaude,
+        {
+          models: [
+            'gemini-4-carbon-high',
+            'claude-opus-5-5-medium',
+            'claude-opus-5-5-high',
+            'claude-sonnet-5-5-medium',
+            'claude-sonnet-5-5-high'
+          ],
+          display_names: {
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'claude-opus-5-5-medium': 'Claude Opus 5.5 (Medium)',
+            'claude-opus-5-5-high': 'Claude Opus 5.5 (High)',
+            'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
+            'claude-sonnet-5-5-high': 'Claude Sonnet 5.5 (High)'
+          },
+          quotas: {
+            'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2026-12-10T06:00:00Z' },
+            'claude-opus-5-5-medium': { quota_remaining: '0%', quota_resets: '2026-12-10T05:00:00Z' },
+            'claude-opus-5-5-high': { quota_remaining: '0%', quota_resets: '2026-12-10T05:00:00Z' },
+            'claude-sonnet-5-5-medium': { quota_remaining: '85%', quota_resets: '2026-12-10T08:00:00Z' },
+            'claude-sonnet-5-5-high': { quota_remaining: '85%', quota_resets: '2026-12-10T08:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      const heteroPools = evaluateProviderQuotaPools(heteroMultiReg, baseNow);
+      assert.equal(heteroPools.claude.exhausted, false, 'Pool must not collapse when Sonnet has 85%');
+      assert.equal(heteroPools.claude.partiallyExhausted, true);
+      assert.equal(heteroPools.claude.lowWarning, false, '85% Sonnet must not trigger pool LOW_WARNING');
+      assert.equal(heteroPools.claude.resetsIso, '2026-12-10T05:00:00Z');
+
+      const sonnetR4Healthy = resolveLutRoute(
+        'R4_SINGLE_MODULE_DEV',
+        heteroMultiReg,
+        'Claude Sonnet 5.5 (Medium)',
+        { nowMs: baseNow }
+      );
+      assert.equal(sonnetR4Healthy.quotaFallback.active, false);
+      assert.equal(sonnetR4Healthy.quotaFallback.state, 'OK');
+
+      const gemR6ToHealthySonnet = resolveLutRoute(
+        'R6_DEEP_ARCH_TRADEOFF',
+        heteroMultiReg,
+        'Gemini 4 Carbon (High)',
+        { nowMs: baseNow }
+      );
+      assert.equal(gemR6ToHealthySonnet.switchAction, 'QUOTA_FALLBACK_SWITCH');
+      assert.equal(gemR6ToHealthySonnet.recommendedUiModel, 'Claude Sonnet 5.5 (High)');
+      assert.equal(gemR6ToHealthySonnet.quotaFallback.fallbackUiModel, 'Claude Sonnet 5.5 (High)');
+      assert.equal(gemR6ToHealthySonnet.quotaFallback.fallbackModelSlug, 'claude-sonnet-5-5-high');
+
+      // Transient 429 followed by a successful PLANNER_RESPONSE in the same turn must return '' (recovered!)
+      const recoveredTurnJsonl = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>test</USER_REQUEST>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'ERROR_MESSAGE',
+          source: 'SYSTEM',
+          errorMessage: 'HTTP 429 transient rate limit'
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          model: 'Gemini 4 Carbon (High)',
+          content: 'Risposta completata con successo dopo retry automatico.'
+        })
+      ].join('\n');
+      execFileSync(process.execPath, [CLI_SCRIPT, '--clear-quota-exhausted', 'all'], {
+        env,
+        encoding: 'utf-8'
+      });
+      const recoveredTranscriptPath = join(tmpRoot, 'recovered-429.jsonl');
+      writeFileSync(recoveredTranscriptPath, recoveredTurnJsonl + '\n', 'utf-8');
+      execFileSync(process.execPath, [STOP_HOOK_SCRIPT], {
+        input: JSON.stringify({
+          conversationId: 'conv-recovered-429',
+          modelName: 'auto',
+          transcriptPath: recoveredTranscriptPath
+        }),
+        env,
+        encoding: 'utf-8'
+      });
+      const afterRecovered429 = JSON.parse(
+        execFileSync(process.execPath, [CLI_SCRIPT, '--lut', '--json'], { env, encoding: 'utf-8' })
+      );
+      assert.equal(afterRecovered429.quotaPools.gemini.state, 'OK');
+
+      // (15) Non-swarm tool step (read_file) without created_at reading a fixture JSON must NEVER overwrite synced roster
+      const fixtureReadTranscript = [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>leggi fixture</USER_REQUEST>'
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'GENERIC',
+          tool: 'read_file',
+          content:
+            '{"models":["gemini-3.8-flash-low"],"display_names":{"gemini-3.8-flash-low":"Gemini 3.8 Flash (Low)"}}'
+        })
+      ].join('\n');
+      const afterFixtureRead = discoverCapabilitiesFromTranscript(fixtureReadTranscript, healthyMultiReg);
+      assert.ok(afterFixtureRead.registry.availableRoster.includes('claude-opus-5-5-high'));
+
+      // (16) Shared 6h TTL in resolveModelEffectivePct, no X->X self-switch when only active model has quota,
+      //      and strict --provider-filter validation
+      assert.equal(normalizeProviderFilter('claude'), 'claude-ui');
+      assert.equal(normalizeProviderFilter('gemini'), 'gemini-ui');
+      assert.equal(normalizeProviderFilter('--json'), null);
+      assert.throws(() => {
+        execFileSync(
+          process.execPath,
+          [CLI_SCRIPT, '--sync-swarm-models', swarmFile, '--provider-filter', 'invalid-filter'],
+          { env, encoding: 'utf-8' }
+        );
+      });
+
+      const unreset5PctReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-neon-medium', 'claude-sonnet-5-5-medium'],
+          display_names: {
+            'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
+            'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)'
+          },
+          quotas: {
+            'gemini-4-neon-medium': { quota_remaining: '5%' },
+            'claude-sonnet-5-5-medium': { quota_remaining: '100%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      // After > 6h, missing quota_resets heals to 100% in BOTH pool summary and resolveLutRoute (zero stale LOW_WARNING!)
+      const healed5PctRoute = resolveLutRoute(
+        'R4_SINGLE_MODULE_DEV',
+        unreset5PctReg,
+        'Gemini 4 Neon (Medium)',
+        { nowMs: baseNow + 7 * 3600_000 }
+      );
+      assert.equal(healed5PctRoute.quotaFallback.state, 'OK');
+      assert.equal(healed5PctRoute.quotaFallback.active, false);
+
+      // Only Claude Sonnet 5.5 (Low) has quota left (Gemini=0%, Opus=0%): active Claude Sonnet 5.5 (Low) on R6 must NOT emit X->X ASK_1CLICK_UPGRADE
+      const onlySonnetLowReg = importSwarmModelsCatalog(
+        createDefaultCapabilityRegistry(),
+        {
+          models: ['gemini-4-carbon-high', 'claude-opus-5-5-high', 'claude-sonnet-5-5-low'],
+          display_names: {
+            'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
+            'claude-opus-5-5-high': 'Claude Opus 5.5 (High)',
+            'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)'
+          },
+          quotas: {
+            'gemini-4-carbon-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-opus-5-5-high': { quota_remaining: '0%', quota_resets: '2099-01-01T00:00:00Z' },
+            'claude-sonnet-5-5-low': { quota_remaining: '75%', quota_resets: '2099-01-01T00:00:00Z' }
+          }
+        },
+        { providerFilter: 'all', nowMs: baseNow }
+      ).registry;
+      const noSelfSwitchR6 = classifyPromptRoute('fai un audit sul lavoro svolto', {
+        registry: onlySonnetLowReg,
+        activeUiModel: 'Claude Sonnet 5.5 (Low)',
+        nowMs: baseNow
+      });
+      assert.equal(noSelfSwitchR6.lutRoute.switchAction, 'NONE');
+      assert.doesNotMatch(noSelfSwitchR6.alignment.recommendation, /Claude Opus 5\.5 \(High\)/);
+
+      // (17) Brand-new un-synced server-side model ('gemini-4-xenon-high') and '-tiered-' runtime slug ('gemini-4-carbon-tiered-high')
+      //      must NEVER trigger a false 0% QUOTA_FALLBACK_SWITCH when their pool is healthy!
+      assert.equal(
+        resolveRuntimeModelSlug('gemini-4-carbon-tiered-high', healthyMultiReg),
+        'gemini-4-carbon-high'
+      );
+      const newXenonRoute = resolveLutRoute(
+        'R6_DEEP_ARCH_TRADEOFF',
+        healthyMultiReg,
+        'gemini-4-xenon-high',
+        { nowMs: baseNow }
+      );
+      assert.notEqual(newXenonRoute.switchAction, 'QUOTA_FALLBACK_SWITCH');
+      assert.equal(newXenonRoute.quotaFallback.active, false);
+
+      const tieredCarbonRoute = resolveLutRoute(
+        'R6_DEEP_ARCH_TRADEOFF',
+        healthyMultiReg,
+        'gemini-4-carbon-tiered-high',
+        { nowMs: baseNow }
+      );
+      assert.equal(tieredCarbonRoute.switchAction, 'NONE');
+      assert.equal(tieredCarbonRoute.quotaFallback.active, false);
+
+      // Heterogeneous Claude pool exposes healthy Sonnet High in claudeFallbackUiModel & runtime lock empties healthySlugs
+      assert.equal(gemR6ToHealthySonnet.claudeFallbackUiModel, 'Claude Sonnet 5.5 (High)');
+      assert.equal(gemR6ToHealthySonnet.claudeFallbackSlug, 'claude-sonnet-5-5-high');
+      const runtimeLockedPools = evaluateProviderQuotaPools(
+        recordProviderQuotaExhaustion(healthyMultiReg, 'claude', { nowMs: baseNow }),
+        baseNow
+      );
+      assert.deepEqual(runtimeLockedPools.claude.healthySlugs, []);
+
+      assert.throws(() => {
+        execFileSync(process.execPath, [CLI_SCRIPT, '--sync-swarm-models', '--lut'], {
+          env,
+          encoding: 'utf-8'
+        });
+      });
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

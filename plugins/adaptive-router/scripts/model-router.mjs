@@ -15,11 +15,16 @@ import {
   applyOfficialDocsCalibration,
   classifyPromptRoute,
   cleanPollutedModelRegistry,
+  clearProviderQuotaExhaustion,
   createDefaultCapabilityRegistry,
   discoverCapabilitiesFromTranscript,
+  evaluateProviderQuotaPools,
   extractModelBaseFamily,
+  extractModelProvider,
   inferModelCapability,
   importSwarmModelsCatalog,
+  normalizeProviderFilter,
+  recordProviderQuotaExhaustion,
   resolveLutRoute,
   sanitizeModelSelectionName
 } from '../core/router-engine.mjs';
@@ -64,12 +69,25 @@ export function loadCapabilityRegistry(analyticsDir) {
     return cleanPollutedModelRegistry({
       ...fallback,
       ...parsed,
-      lutConfig: { ...fallback.lutConfig, ...(parsed.lutConfig || {}) },
+      lutConfig: {
+        ...fallback.lutConfig,
+        ...(parsed.lutConfig || {}),
+        quotaFallbackPolicy: {
+          ...(fallback.lutConfig?.quotaFallbackPolicy || {}),
+          ...(parsed.lutConfig?.quotaFallbackPolicy || {})
+        }
+      },
       availableRoster: Array.isArray(parsed.availableRoster)
         ? parsed.availableRoster
         : fallback.availableRoster,
+      allRuntimeModels: Array.isArray(parsed.allRuntimeModels)
+        ? parsed.allRuntimeModels
+        : fallback.allRuntimeModels,
+      rosterSyncedAtMs:
+        typeof parsed.rosterSyncedAtMs === 'number' ? parsed.rosterSyncedAtMs : fallback.rosterSyncedAtMs,
       swarmDisplayNames: { ...fallback.swarmDisplayNames, ...(parsed.swarmDisplayNames || {}) },
       liveQuotas: { ...fallback.liveQuotas, ...(parsed.liveQuotas || {}) },
+      providerQuotaState: { ...fallback.providerQuotaState, ...(parsed.providerQuotaState || {}) },
       pendingRosterRefresh: {
         ...fallback.pendingRosterRefresh,
         ...(parsed.pendingRosterRefresh || {}),
@@ -244,7 +262,9 @@ export function scanBrainForCapabilities(options = {}) {
         if (existsSync(directTranscript)) {
           try {
             const raw = readFileSync(directTranscript, 'utf-8');
-            const res = discoverCapabilitiesFromTranscript(raw, registry);
+            const res = discoverCapabilitiesFromTranscript(raw, registry, {
+              allowSwarmCatalogImport: false
+            });
             registry = res.registry;
             allNewModels.push(...res.newlyDiscoveredModels);
             allNewModes.push(...res.newlyDiscoveredModes);
@@ -273,10 +293,18 @@ export function scanBrainForCapabilities(options = {}) {
   };
 }
 
+function formatQuotaPoolBadge(pool) {
+  if (!pool) return 'n/d';
+  const pctStr = pool.remainingPct !== null ? `${pool.remainingPct}%` : 'n/d';
+  const resetStr = pool.resetsIso ? `, reset ${pool.resetsIso}` : '';
+  return `\`${pctStr}\` (**\`${pool.state}\`**${resetStr})`;
+}
+
 function formatStatusMarkdown(registry) {
   const models = Object.entries(registry.models || {});
   const modes = Object.entries(registry.effortModes || {});
   const tiers = Object.entries(registry.subagentTiers || {});
+  const pools = evaluateProviderQuotaPools(registry);
   const calStatusLabel = registry.pendingDocCalibration?.required
     ? 'DA CALIBRARE'
     : registry.pendingRosterRefresh?.required
@@ -288,6 +316,7 @@ function formatStatusMarkdown(registry) {
     '',
     `- **Modelli censiti**: \`${models.length}\` · **Modalità Effort**: \`${modes.length}\` · **Tier Subagent**: \`${tiers.map(([k]) => k).join(', ')}\``,
     `- **Stato calibrazione LUT**: \`${calStatusLabel}\` · **Varianti UI**: \`${(registry.availableRoster || []).length}\``,
+    `- **Pool Quote Multi-Provider**: Gemini ${formatQuotaPoolBadge(pools.gemini)} · Claude ${formatQuotaPoolBadge(pools.claude)}`,
     `- **Watchdog Harness (\`NOTE-004\`)**: checksum \`${registry.builtinChecksum ? registry.builtinChecksum.slice(0, 20) + '...' : 'n/d'}\` · hash \`PreInvocation\`: \`${registry.preInvocationContractHash || 'n/d'}\` · override modello pre-turno: \`${registry.preInvocationModelOverrideSupported ? 'DISPONIBILE' : 'IN ATTESA'}\``,
     '',
     '| Modello | Fascia (`Tier`) | Effort | Origine | Campioni | Durata Media |',
@@ -317,6 +346,7 @@ export function formatLutMarkdown(registry, activeUiModel = null) {
   const roster = Array.isArray(registry.availableRoster) ? registry.availableRoster : [];
   const cal = registry.lutCalibration || {};
   const calibratedFamilies = cal.calibratedFamilies || {};
+  const pools = evaluateProviderQuotaPools(registry);
   const calibratedIso = cal.calibratedAtMs ? new Date(cal.calibratedAtMs).toISOString() : 'non calibrata';
   const docsList = Array.isArray(cal.sourceDocs) && cal.sourceDocs.length > 0
     ? cal.sourceDocs.join(', ')
@@ -336,41 +366,43 @@ export function formatLutMarkdown(registry, activeUiModel = null) {
   }
 
   const lines = [
-    '# Tabella LUT Dinamica Prompt -> Modello + Modalità (`adaptive-router`)',
+    '# Tabella LUT Dinamica Multi-Provider Prompt -> Modello + Fallback (`adaptive-router`)',
     '',
-    `- **Filtro Provider**: \`${registry.lutConfig?.providerFilter || 'gemini-ui'}\` · **Varianti UI attive**: \`${roster.length}\` · **Stato calibrazione**: \`${calStatusLabel}\``,
+    `- **Filtro Provider**: \`${registry.lutConfig?.providerFilter || 'all'}\` · **Varianti UI attive**: \`${roster.length}\` · **Stato calibrazione**: \`${calStatusLabel}\``,
+    `- **Stato Pool Quote**: **Gemini** ${formatQuotaPoolBadge(pools.gemini)} · **Claude** ${formatQuotaPoolBadge(pools.claude)} *(preavviso \`<= ${pools.warningThresholdPct}%\`, failover \`<= ${pools.criticalThresholdPct}%\`)*`,
     `- **Ultima calibrazione documentazione ufficiale**: \`${calibratedIso}\` · **Fonti**: \`${docsList}\``,
     '',
-    '## 1. Ruoli delle Famiglie Gemini / Orchestrator (Documentazione Ufficiale)',
+    '## 1. Ruoli delle Famiglie Gemini / Orchestrator / Claude (Documentazione Ufficiale)',
     '',
-    '| Famiglia UI | Classe Ruolo | Varianti Rilevate | Sintesi Ufficiale |',
-    '| :--- | :---: | :---: | :--- |'
+    '| Famiglia UI | Pool Quota | Classe Ruolo | Varianti Rilevate | Sintesi Ufficiale |',
+    '| :--- | :---: | :---: | :---: | :--- |'
   ];
 
   const familyEntries = Object.entries(calibratedFamilies);
   if (familyEntries.length === 0) {
-    lines.push('| *(in attesa di calibrazione)* | `n/d` | `0` | Esegui `--sync-swarm-models` + `--apply-calibration` |');
+    lines.push('| *(in attesa di calibrazione)* | `n/d` | `n/d` | `0` | Esegui `--sync-swarm-models` + `--apply-calibration` |');
   } else {
     for (const [fam, info] of familyEntries) {
       const count = variantsByFamily.get(fam)?.length || 0;
+      const poolName = extractModelProvider(fam);
       lines.push(
-        `| **${fam}** | \`${info.roleClass}\` | \`${count}\` | ${info.officialSummaryIt || ''} |`
+        `| **${fam}** | \`${poolName}\` | \`${info.roleClass}\` | \`${count}\` | ${info.officialSummaryIt || ''} |`
       );
     }
   }
 
   lines.push(
     '',
-    '## 2. Matrice LUT a 6 Archetipi (`R1..R6`)',
+    '## 2. Matrice LUT a 6 Archetipi (`R1..R6`) con Fallback Cross-Provider',
     '',
-    '| Archetipo | Fascia | Modello UI Consigliato | Alternativa UI | Subagent 1-Click |',
-    '| :--- | :---: | :--- | :--- | :---: |'
+    '| Archetipo | Fascia | Modello UI Consigliato | Alternativa UI | Fallback Quota Claude | Subagent 1-Click |',
+    '| :--- | :---: | :--- | :--- | :--- | :---: |'
   );
 
   for (const archKey of Object.keys(PROMPT_ARCHETYPES)) {
     const resolved = resolveLutRoute(archKey, registry, activeUiModel);
     lines.push(
-      `| **\`${resolved.archetypeId}\`** (${resolved.archetypeLabelIt}) | **\`${resolved.targetTier}\`** | \`${resolved.recommendedUiModel}\` | \`${resolved.alternativeUiModel || '-'}\` | \`${resolved.executionSubagentType}\` (\`${resolved.executionSubagentModel}\`) |`
+      `| **\`${resolved.archetypeId}\`** (${resolved.archetypeLabelIt}) | **\`${resolved.targetTier}\`** | \`${resolved.recommendedUiModel}\` | \`${resolved.alternativeUiModel || '-'}\` | \`${resolved.claudeFallbackUiModel}\` | \`${resolved.executionSubagentType}\` (\`${resolved.executionSubagentModel}\`) |`
     );
   }
 
@@ -383,7 +415,15 @@ export function formatLutMarkdown(registry, activeUiModel = null) {
     '| **`Orchestrator (Carbon)`** | Refactoring multi-file (`R5`), workflow end-to-end (piano + codice + test) o sessioni miste con passaggi `HIGH` | Alterna automaticamente `Carbon` sui passaggi complessi e `Hydrogen` su quelli rapidi evitando cambi manuali |',
     '| **`Orchestrator (Neon)`** | Sviluppo su singolo modulo (`R4`) e task agentici lunghi che richiedono ragionamento vicino a `Carbon` con alta rapidità | Alterna automaticamente `Neon` sul coordinamento tecnico e `Hydrogen` sull\'esecuzione rapida |',
     '| **`Orchestrator (Argon)`** | Sviluppo e bugfix su singolo modulo (`R4`) alternati a comandi e ispezioni (`R1..R3`), o sessioni miste `LOW`/`MEDIUM` | Alterna automaticamente `Argon` e `Hydrogen` con sviluppo fluido e zero frizione sui comandi |',
-    '| **Modello fisso (`Carbon High` / `Hydrogen Low`)** | Audit/piani puri ad altissima profondità (`R6`) oppure sole micro-modifiche/comandi ripetuti (`R1`/`R2`) | Controllo deterministico massimo o minimo costo fisso su sessioni mono-fascia |'
+    '| **Modello fisso (`Carbon High` / `Hydrogen Low`)** | Audit/piani puri ad altissima profondità (`R6`) oppure sole micro-modifiche/comandi ripetuti (`R1`/`R2`) | Controllo deterministico massimo o minimo costo fisso su sessioni mono-fascia |',
+    '',
+    '## 4. Politica di Fallback su Esaurimento Quota (`Gemini <-> Claude`)',
+    '',
+    '| Condizione Pool Attivo | Azione Automatica (`adaptive-router`) | Superficie Esecutiva |',
+    '| :--- | :--- | :--- |',
+    `| **Preavviso (\`<= ${pools.warningThresholdPct}%\`)** | Banner \`0-token\` una tantum con modello Claude/Gemini equivalente già mappato sull'archetipo \`R1..R6\` | Chat interattiva (\`PreInvocation\`) |`,
+    '| **Quota Esaurita (`0%` o errore `429` / `MAX_TOKEN_BUDGET_EXCEEDED`)** | `Stop` registra il blocco fino a `quota_resets`; `resolveLutRoute` promuove automaticamente `Claude Sonnet 5.5` (`R1..R4`) o `Claude Opus 5.5` (`R5..R6`) | Chat (`PreInvocation`), `/swarm` (`swarm{action:"model"}`), `CreateConversation` |',
+    '| **Subagent con Pool Gemini Esaurito** | Circuit-breaker automatico da `flash_lite`/`flash`/`pro` a `Model: "inherit"` per ereditare la quota attiva di Claude | `invoke_subagent` / `run_workflow` |'
   );
 
   return lines.join('\n');
@@ -402,8 +442,12 @@ if (isDirectEntry) {
   const uiModelIdx = args.indexOf('--ui-model');
   const registerModelIdx = args.indexOf('--register-model');
   const syncSwarmIdx = args.indexOf('--sync-swarm-models');
+  const providerFilterIdx = args.indexOf('--provider-filter');
   const applyCalIdx = args.indexOf('--apply-calibration');
   const snoozeIdx = args.indexOf('--snooze-session');
+  const markExhaustedIdx = args.indexOf('--mark-quota-exhausted');
+  const clearExhaustedIdx = args.indexOf('--clear-quota-exhausted');
+  const reasonIdx = args.indexOf('--reason');
 
   const activeUiModel =
     uiModelIdx !== -1 && args[uiModelIdx + 1]
@@ -437,24 +481,207 @@ if (isDirectEntry) {
     saveCapabilityRegistry(reg);
   }
 
+  if (markExhaustedIdx !== -1) {
+    const rawTarget =
+      args[markExhaustedIdx + 1] && !args[markExhaustedIdx + 1].startsWith('--')
+        ? args[markExhaustedIdx + 1].trim()
+        : '';
+    const normLower = rawTarget.toLowerCase();
+    const resolvedProvider =
+      normLower === 'gemini' || normLower === 'claude'
+        ? normLower
+        : extractModelProvider(rawTarget);
+    if (!rawTarget || (resolvedProvider !== 'gemini' && resolvedProvider !== 'claude')) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            quotaExhaustedMarked: false,
+            error: "Specificare un provider o modello valido ('gemini' oppure 'claude')."
+          },
+          null,
+          2
+        )}\n`
+      );
+      process.exit(1);
+    }
+    const customReason =
+      reasonIdx !== -1 && args[reasonIdx + 1] && !args[reasonIdx + 1].startsWith('--')
+        ? args[reasonIdx + 1].trim()
+        : 'cli_quota_exhausted';
+    const reg = loadCapabilityRegistry();
+    const updated = recordProviderQuotaExhaustion(reg, rawTarget, { reason: customReason });
+    saveCapabilityRegistry(updated);
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          quotaExhaustedMarked: true,
+          target: rawTarget,
+          provider: resolvedProvider,
+          quotaPools: evaluateProviderQuotaPools(updated)
+        },
+        null,
+        2
+      )}\n`
+    );
+    process.exit(0);
+  }
+
+  if (clearExhaustedIdx !== -1) {
+    const rawArg =
+      args[clearExhaustedIdx + 1] && !args[clearExhaustedIdx + 1].startsWith('--')
+        ? args[clearExhaustedIdx + 1].trim()
+        : '';
+    let targetProv = 'all';
+    if (rawArg) {
+      const lower = rawArg.toLowerCase();
+      if (lower === 'all' || lower === 'gemini' || lower === 'claude') {
+        targetProv = lower;
+      } else {
+        const inferredProv = extractModelProvider(rawArg);
+        if (inferredProv === 'gemini' || inferredProv === 'claude') {
+          targetProv = inferredProv;
+        } else {
+          process.stdout.write(
+            `${JSON.stringify(
+              {
+                quotaExhaustedCleared: false,
+                error: "Specificare 'gemini', 'claude', 'all' oppure uno slug/modello valido."
+              },
+              null,
+              2
+            )}\n`
+          );
+          process.exit(1);
+        }
+      }
+    }
+    const reg = loadCapabilityRegistry();
+    const updated = clearProviderQuotaExhaustion(reg, targetProv);
+    saveCapabilityRegistry(updated);
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          quotaExhaustedCleared: true,
+          target: targetProv,
+          quotaPools: evaluateProviderQuotaPools(updated)
+        },
+        null,
+        2
+      )}\n`
+    );
+    process.exit(0);
+  }
+
   let didMutateLut = false;
   let syncSummary = null;
 
-  if (syncSwarmIdx !== -1 && args[syncSwarmIdx + 1]) {
-    const swarmPayload = parseJsonArgOrFile(args[syncSwarmIdx + 1]);
+  if (syncSwarmIdx !== -1) {
+    const rawSyncArg =
+      args[syncSwarmIdx + 1] && !args[syncSwarmIdx + 1].startsWith('--')
+        ? args[syncSwarmIdx + 1]
+        : '';
+    if (!rawSyncArg) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            rosterChanged: false,
+            error: 'Specificare un file o payload JSON valido per --sync-swarm-models.'
+          },
+          null,
+          2
+        )}\n`
+      );
+      process.exit(1);
+    }
+    let swarmPayload;
+    try {
+      swarmPayload = parseJsonArgOrFile(rawSyncArg);
+    } catch (err) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            rosterChanged: false,
+            error: `Payload --sync-swarm-models non valido: ${err?.message || 'JSON malformato'}`
+          },
+          null,
+          2
+        )}\n`
+      );
+      process.exit(1);
+    }
+    let requestedFilter = undefined;
+    if (providerFilterIdx !== -1) {
+      const rawFilterArg =
+        args[providerFilterIdx + 1] && !args[providerFilterIdx + 1].startsWith('--')
+          ? args[providerFilterIdx + 1].trim()
+          : '';
+      const normFilter = normalizeProviderFilter(rawFilterArg);
+      if (!normFilter) {
+        process.stdout.write(
+          `${JSON.stringify(
+            {
+              rosterChanged: false,
+              error: "Valore non valido per --provider-filter. Valori ammessi: 'all', 'gemini-ui', 'claude-ui'."
+            },
+            null,
+            2
+          )}\n`
+        );
+        process.exit(1);
+      }
+      requestedFilter = normFilter;
+    }
     const reg = loadCapabilityRegistry();
-    const res = importSwarmModelsCatalog(reg, swarmPayload, { providerFilter: 'gemini-ui' });
+    const res = importSwarmModelsCatalog(
+      reg,
+      swarmPayload,
+      requestedFilter ? { providerFilter: requestedFilter } : {}
+    );
     saveCapabilityRegistry(res.registry);
     didMutateLut = true;
     syncSummary = {
       rosterChanged: res.rosterChanged,
+      providerFilter: res.registry.lutConfig?.providerFilter || 'all',
       uncalibratedFamilies: res.uncalibratedFamilies,
-      rosterCount: res.registry.availableRoster.length
+      rosterCount: res.registry.availableRoster.length,
+      quotaPools: evaluateProviderQuotaPools(res.registry)
     };
   }
 
-  if (applyCalIdx !== -1 && args[applyCalIdx + 1]) {
-    const calPayload = parseJsonArgOrFile(args[applyCalIdx + 1]);
+  if (applyCalIdx !== -1) {
+    const rawCalArg =
+      args[applyCalIdx + 1] && !args[applyCalIdx + 1].startsWith('--')
+        ? args[applyCalIdx + 1]
+        : '';
+    if (!rawCalArg) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            calibrated: false,
+            error: 'Specificare un file o payload JSON valido per --apply-calibration.'
+          },
+          null,
+          2
+        )}\n`
+      );
+      process.exit(1);
+    }
+    let calPayload;
+    try {
+      calPayload = parseJsonArgOrFile(rawCalArg);
+    } catch (err) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            calibrated: false,
+            error: `Payload --apply-calibration non valido: ${err?.message || 'JSON malformato'}`
+          },
+          null,
+          2
+        )}\n`
+      );
+      process.exit(1);
+    }
     const reg = loadCapabilityRegistry();
     const updatedReg = applyOfficialDocsCalibration(reg, calPayload);
     probeBuiltinChecksumDrift(updatedReg);
@@ -499,6 +726,8 @@ if (isDirectEntry) {
           {
             lutConfig: reg.lutConfig,
             availableRoster: reg.availableRoster,
+            quotaPools: evaluateProviderQuotaPools(reg),
+            providerQuotaState: reg.providerQuotaState || {},
             pendingRosterRefresh: reg.pendingRosterRefresh,
             pendingDocCalibration: reg.pendingDocCalibration,
             lutCalibration: reg.lutCalibration
@@ -540,6 +769,7 @@ if (isDirectEntry) {
 
   const reg = loadCapabilityRegistry();
   const route = classifyPromptRoute(rawPrompt, { registry: reg, activeUiModel });
+  const quotaPools = evaluateProviderQuotaPools(reg);
   recordCloudTurnEvent({ userText: rawPrompt, tier: route.tier });
   triggerBackgroundCloudSyncIfNeeded();
   const promptReview = evaluatePromptForPreventiveReview(rawPrompt);
@@ -549,6 +779,7 @@ if (isDirectEntry) {
     `${JSON.stringify(
       {
         ...route,
+        quotaPools,
         promptReview,
         selfLearning,
         supervision

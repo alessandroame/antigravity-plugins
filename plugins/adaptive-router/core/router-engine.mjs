@@ -230,17 +230,181 @@ export function extractModelBaseFamily(modelLabelOrSlug) {
     .trim();
 }
 
+/**
+ * Identifies the quota pool provider ('gemini', 'claude', or 'other') for a model label or slug.
+ * In Antigravity, Gemini/Orchestrator models share the 'gemini' quota pool while Claude Opus/Sonnet
+ * models share an independent 'claude' quota pool.
+ *
+ * @param {unknown} modelLabelOrSlug
+ * @returns {'gemini' | 'claude' | 'other'}
+ */
+export function extractModelProvider(modelLabelOrSlug) {
+  const clean = sanitizeModelSelectionName(modelLabelOrSlug);
+  if (!clean) return 'other';
+  if (/^(?:claude\b|claude[-_])/i.test(clean)) return 'claude';
+  if (
+    /^(?:gemini\b|gemini[-_]|orchestrator\b)/i.test(clean) ||
+    /\borchestrator\b/i.test(clean) ||
+    /^(?:pro|flash(?:[-_ ]?lite)?)$/i.test(clean)
+  ) {
+    return 'gemini';
+  }
+  const human = formatHumanModelLabel(clean);
+  if (/^claude\b/i.test(human)) return 'claude';
+  if (/^(?:gemini\b|orchestrator\b)/i.test(human)) return 'gemini';
+  return 'other';
+}
+
+/**
+ * Parses a percentage string like "89%" or numeric value into a bounded number [0, 100], or null if invalid.
+ *
+ * @param {unknown} rawPct
+ * @returns {number | null}
+ */
+export function parseQuotaRemainingPct(rawPct) {
+  if (typeof rawPct === 'number' && Number.isFinite(rawPct)) {
+    return Math.max(0, Math.min(100, rawPct));
+  }
+  if (typeof rawPct !== 'string') return null;
+  const m = rawPct.trim().match(/^(-?\d+(?:\.\d+)?)\s*%?$/);
+  if (!m) return null;
+  const val = Number(m[1]);
+  return Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : null;
+}
+
+export const STALE_UNRESET_QUOTA_TTL_MS = 6 * 3600_000;
+
+/**
+ * Normalizes a providerFilter string ('all' | 'gemini-ui' | 'claude-ui', accepting 'gemini' / 'claude' aliases),
+ * returning null for invalid values so corrupted strings never poison `lutConfig.providerFilter`.
+ *
+ * @param {unknown} rawFilter
+ * @returns {'all' | 'gemini-ui' | 'claude-ui' | null}
+ */
+export function normalizeProviderFilter(rawFilter) {
+  if (typeof rawFilter !== 'string') return null;
+  const lower = rawFilter.trim().toLowerCase();
+  if (lower === 'all') return 'all';
+  if (lower === 'gemini-ui' || lower === 'gemini') return 'gemini-ui';
+  if (lower === 'claude-ui' || lower === 'claude') return 'claude-ui';
+  return null;
+}
+
+/**
+ * Computes the effective remaining quota % for a `liveQuotas[slug]` entry at `nowMs`,
+ * automatically resetting to 100% if `quota_resets <= nowMs` or if `quota_resets` is missing
+ * and `nowMs - observedAtMs > STALE_UNRESET_QUOTA_TTL_MS` (6h).
+ *
+ * @param {object | null | undefined} qInfo
+ * @param {number} [nowMs]
+ */
+export function computeSlugEffectiveQuotaPct(qInfo, nowMs = Date.now()) {
+  if (!qInfo || typeof qInfo !== 'object') {
+    return { pct: null, effectivePct: null, hasValidReset: false, parsedReset: NaN, windowAlreadyReset: false };
+  }
+  const pct = parseQuotaRemainingPct(qInfo.quota_remaining);
+  if (pct === null) {
+    return { pct: null, effectivePct: null, hasValidReset: false, parsedReset: NaN, windowAlreadyReset: false };
+  }
+  const parsedReset =
+    typeof qInfo.quota_resets === 'string' && qInfo.quota_resets ? Date.parse(qInfo.quota_resets) : NaN;
+  const hasValidReset = Number.isFinite(parsedReset);
+  const staleWithoutReset =
+    !hasValidReset &&
+    typeof qInfo.observedAtMs === 'number' &&
+    nowMs - qInfo.observedAtMs > STALE_UNRESET_QUOTA_TTL_MS;
+  const windowAlreadyReset = (hasValidReset && parsedReset <= nowMs) || staleWithoutReset;
+  const effectivePct = windowAlreadyReset ? 100 : pct;
+  return { pct, effectivePct, hasValidReset, parsedReset, windowAlreadyReset };
+}
+
+const QUOTA_EXHAUSTION_ERROR_RX =
+  /\b(?:quota[ _-]?(?:exceeded|exhausted|limit|reached)|resource[ _-]?exhausted|rate[ _-]?limit(?:ed|_exceeded)?|too many requests|(?:http|status(?:\s+code)?|error(?:\s+code)?)\s*[:=]?\s*429\b|\b429\s+(?:too\s+many\s+requests|rate[ _-]?limit|resource[ _-]?exhausted)\b|out of (?:tokens|quota|credits|capacity)|insufficient[ _-]?(?:quota|tokens|credits)|token[ _-]?budget[ _-]?exceeded|billing[ _-]?hard[ _-]?limit|usage[ _-]?limit[ _-]?reached)\b/i;
+
+/**
+ * Detects whether a Stop hook terminationReason or error message indicates token/quota exhaustion.
+ *
+ * @param {unknown} errorText
+ * @param {unknown} [terminationReason]
+ * @returns {boolean}
+ */
+export function isQuotaExhaustionError(errorText, terminationReason = '') {
+  const term = typeof terminationReason === 'string' ? terminationReason.trim().toUpperCase() : '';
+  if (term === 'MAX_TOKEN_BUDGET_EXCEEDED' || term === 'QUOTA_EXHAUSTED' || term === 'RESOURCE_EXHAUSTED') {
+    return true;
+  }
+  const err = typeof errorText === 'string' ? errorText : '';
+  return Boolean(err && QUOTA_EXHAUSTION_ERROR_RX.test(err));
+}
+
+/**
+ * Extracts structured error metadata (`step.error` / `step.errorMessage`) from trailing ERROR steps
+ * of a turn JSONL slice without inspecting arbitrary tool `content` (preventing false positives when
+ * reading files that mention `RESOURCE_EXHAUSTED` or line `429`).
+ *
+ * @param {string} rawJsonl
+ * @returns {string}
+ */
+export function extractTerminalTranscriptErrorText(rawJsonl) {
+  if (typeof rawJsonl !== 'string' || !rawJsonl.trim()) return '';
+  const lines = rawJsonl.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const minIdx = Math.max(0, lines.length - 6);
+  const errors = [];
+  for (let i = lines.length - 1; i >= minIdx; i -= 1) {
+    try {
+      const step = JSON.parse(lines[i]);
+      const isErrorStepType =
+        step.type === 'ERROR_MESSAGE' || step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE';
+      const isModelStep = step.type === 'PLANNER_RESPONSE' || step.source === 'MODEL';
+      // Stop scanning backwards once we hit a successful model response: any earlier 429 was transient & recovered
+      if (isModelStep && step.status !== 'ERROR' && !isErrorStepType && !step.error && !step.errorMessage) {
+        break;
+      }
+      const isToolExecutionStep = Boolean(
+        step.tool ||
+          step.tool_name ||
+          step.toolCall ||
+          step.type === 'GENERIC' ||
+          step.type === 'CORTEX_STEP_TYPE_MCP_TOOL' ||
+          step.type === 'CORTEX_STEP_TYPE_RUN_COMMAND'
+      );
+      if (isToolExecutionStep) continue;
+      if (step.status === 'ERROR' || isErrorStepType) {
+        if (typeof step.error === 'string' && step.error.trim()) errors.unshift(step.error.trim());
+        if (typeof step.errorMessage === 'string' && step.errorMessage.trim()) {
+          errors.unshift(step.errorMessage.trim());
+        }
+        if (typeof step.message === 'string' && step.message.trim()) {
+          errors.unshift(step.message.trim());
+        }
+        if (isErrorStepType && typeof step.content === 'string' && step.content.trim()) {
+          errors.unshift(step.content.trim());
+        }
+      }
+    } catch {
+      // Ignore malformed JSONL lines
+    }
+  }
+  return errors.join('\n');
+}
+
 const ROLE_CLASS_ALIASES = Object.freeze({
   DYNAMIC_ORCHESTRATOR: 'DYNAMIC_ORCHESTRATOR',
   ORCHESTRATOR: 'DYNAMIC_ORCHESTRATOR',
+  DYNAMIC_ORCHESTRATOR_HIGH: 'DYNAMIC_ORCHESTRATOR',
+  DYNAMIC_ORCHESTRATOR_BALANCED: 'DYNAMIC_ORCHESTRATOR',
   FRONTIER_HEAVYWEIGHT: 'FRONTIER_HEAVYWEIGHT',
   FRONTIER_REASONING: 'FRONTIER_HEAVYWEIGHT',
+  FRONTIER_DEEP_REASONING: 'FRONTIER_HEAVYWEIGHT',
   EFFICIENT_CODING: 'EFFICIENT_CODING',
   BALANCED_CODING: 'EFFICIENT_CODING',
+  BALANCED_FRONTIER_REASONING: 'EFFICIENT_CODING',
   FAST_EXECUTION: 'FAST_EXECUTION',
+  FAST_DAILY_DRIVER: 'FAST_EXECUTION',
   FAST_WORKHORSE: 'FAST_EXECUTION',
   LIGHTWEIGHT_TIER: 'FAST_EXECUTION',
-  LEGACY_FAST: 'FAST_EXECUTION'
+  LEGACY_FAST: 'FAST_EXECUTION',
+  LEGACY_FAST_EXECUTION: 'FAST_EXECUTION'
 });
 
 /**
@@ -282,11 +446,19 @@ export function createDefaultCapabilityRegistry() {
     preInvocationModelOverrideSupported: false,
     pendingHarnessUpgradeNotice: null,
     lutConfig: {
-      providerFilter: 'gemini-ui'
+      providerFilter: 'all',
+      quotaFallbackPolicy: {
+        enabled: true,
+        warningThresholdPct: 10,
+        criticalThresholdPct: 0
+      }
     },
     availableRoster: [],
+    allRuntimeModels: [],
+    rosterSyncedAtMs: null,
     swarmDisplayNames: {},
     liveQuotas: {},
+    providerQuotaState: {},
     pendingRosterRefresh: {
       required: false,
       detectedAtMs: null,
@@ -505,7 +677,7 @@ export function inferModeCapability(modeName) {
  * @param {object} [registry]
  * @returns {'flash_lite' | 'flash' | 'pro' | 'inherit'}
  */
-export function resolveSafeSubagentModel(desiredTier, registry) {
+export function resolveSafeSubagentModel(desiredTier, registry, options = {}) {
   const reg = registry || createDefaultCapabilityRegistry();
   const profile = COGNITIVE_PROFILES[desiredTier] || COGNITIVE_PROFILES.MEDIUM;
   const candidate = profile.defaultSubagentModel;
@@ -514,6 +686,16 @@ export function resolveSafeSubagentModel(desiredTier, registry) {
   if (!tierEntry || tierEntry.status !== 'active') {
     return 'inherit';
   }
+
+  // Cross-provider & provider-affinity circuit-breaker:
+  // 1. Subagent tiers ('flash_lite' | 'flash' | 'pro') ALWAYS hit the Gemini pool, so if Gemini is EXHAUSTED return 'inherit'.
+  // 2. If the user explicitly selected a Claude model (and Claude is not exhausted), return 'inherit' so subagents stay on Claude.
+  const pools = evaluateProviderQuotaPools(reg, options.nowMs);
+  const activeProv = options.activeUiModel ? extractModelProvider(options.activeUiModel) : null;
+  if (pools.gemini.state === 'EXHAUSTED' || (activeProv === 'claude' && !pools.claude.exhausted)) {
+    return 'inherit';
+  }
+
   return candidate;
 }
 
@@ -556,7 +738,7 @@ const HIGH_INTENT_OR_TRADEOFF_RX =
   /\b(?:fai\s+un\s+piano|audit\b|verifica\s+(?:approfondita|architetturale|completa|integrit[aà])|progett\w+|architettur\w+|nuova\s+funzionalit[aà]|nuovo\s+(?:plugin|modulo|sistema|flusso|metodo)|rifattorizz\w+|refactor\w*|struttur\w+|impost\w+|organizz\w+|auto[- ]?apprendimento|come\s+conviene|bilanci\w+|ottimizz\w+\s+il\s+consumo|tutt[ei]\s+(?:le|i)\s+(?:regole|skill|plugin|file)|pro\s+e\s+contro|vantaggi\s+e\s+svantaggi|trade[- ]?off|bivio|compromess\w+|race\s+condition|regression\w+|multi[- ]?file|strategi\w+\s+conviene|approcci\w+\s+miglior\w+|future[- ]?proof)\b/i;
 
 const TENSION_ARCH_RX =
-  /\b(?:piano|progett\w+|architettur\w+|funzionalit[aà]|feature|rifattorizz\w+|refactor\w*|miglior\w+|ottimizz\w+|motore|headless|core|algoritm\w+|struttur\w+|organizz\w+|impost\w+|metodolog\w+|percors\w+|protocollo|multi[- ]?file|plugin|orchestraz\w+|auto[- ]?apprendimento)\b/i;
+  /\b(?:audit|piano|progett\w+|architettur\w+|funzionalit[aà]|feature|rifattorizz\w+|refactor\w*|miglior\w+|ottimizz\w+|motore|headless|core|algoritm\w+|struttur\w+|organizz\w+|impost\w+|metodolog\w+|percors\w+|protocollo|multi[- ]?file|plugin|orchestraz\w+|auto[- ]?apprendimento)\b/i;
 
 const TENSION_UX_RX =
   /\b(?:utente|ux|ui|interfaccia|flusso|click|fatica|passaggi|pulsant\w+|botton\w+|form|modulo|dashboard|vista|mobile|360px|responsive|ergonomi\w+|semplicit[aà]|comodo|automatic\w+|preferenz\w+|feedback|prospettiv\w+|punto\s+di\s+vista|stakeholder|ruol\w+|domini\w*|chiarezz\w+|fruibilit[aà]|esperienz\w+)\b/i;
@@ -589,7 +771,7 @@ export function normalizeRouterPrompt(rawPrompt) {
  * @param {object} [registry]
  * @returns {{ mismatchType: 'NONE' | 'OVERPROVISIONED_UI_MODEL' | 'UNDERPROVISIONED_UI_MODEL', uiModelTier: 'LOW' | 'MEDIUM' | 'HIGH' | null, recommendation: string | null }}
  */
-export function evaluateUiModelAlignment(promptTier, activeUiModel, registry) {
+export function evaluateUiModelAlignment(promptTier, activeUiModel, registry, options = {}) {
   const cleanUiModel = sanitizeModelSelectionName(activeUiModel);
   if (!cleanUiModel || /^(?:auto|none|default)$/i.test(cleanUiModel)) {
     return { mismatchType: 'NONE', uiModelTier: null, recommendation: null };
@@ -615,19 +797,76 @@ export function evaluateUiModelAlignment(promptTier, activeUiModel, registry) {
       ? known.tier
       : inferModelCapability(cleanUiModel).tier;
 
+  const pools = evaluateProviderQuotaPools(reg, options.nowMs);
+  const isClaudeActive = extractModelProvider(cleanUiModel) === 'claude';
+  const allAvailableExhausted =
+    (pools.gemini.exhausted && (!pools.claude.availableInRoster || pools.claude.exhausted)) ||
+    (isClaudeActive &&
+      pools.claude.exhausted &&
+      (!pools.gemini.availableInRoster || pools.gemini.exhausted));
+  const preferClaudeTarget =
+    pools.claude.availableInRoster &&
+    ((isClaudeActive && !pools.claude.exhausted) ||
+      (pools.gemini.exhausted && !pools.claude.exhausted));
+
+  const pickHealthyTierLabel = (poolSummary, desiredTier, defaultLabel) => {
+    const defSlug = resolveRuntimeModelSlug(defaultLabel, reg);
+    if (!defSlug || !poolSummary?.exhaustedSlugs?.includes(defSlug)) return defaultLabel;
+    const healthy = Array.isArray(poolSummary?.healthySlugs) ? poolSummary.healthySlugs : [];
+    const exactMatch = healthy.find((s) => {
+      const lbl = reg.swarmDisplayNames?.[s] || formatHumanModelLabel(s);
+      return inferModelCapability(lbl).tier === desiredTier;
+    });
+    if (exactMatch) return reg.swarmDisplayNames?.[exactMatch] || formatHumanModelLabel(exactMatch);
+    if (healthy.length > 0) {
+      return reg.swarmDisplayNames?.[healthy[0]] || formatHumanModelLabel(healthy[0]);
+    }
+    return null;
+  };
+
   if (uiModelTier === 'HIGH' && promptTier === 'LOW') {
+    const claudeLowTarget = preferClaudeTarget
+      ? pickHealthyTierLabel(pools.claude, 'LOW', 'Claude Sonnet 5.5 (Low)')
+      : null;
+    const gemLowTarget = !pools.gemini.exhausted
+      ? pickHealthyTierLabel(pools.gemini, 'LOW', 'Gemini 4 Hydrogen (Low)')
+      : null;
+    const chosenLow = claudeLowTarget || gemLowTarget;
+    const isSameLow =
+      chosenLow && normalizeCanonicalModelId(chosenLow) === normalizeCanonicalModelId(cleanUiModel);
+    const lowHint =
+      allAvailableExhausted || isSameLow || !chosenLow
+        ? 'nessun modello più leggero con quota residua disponibile al momento'
+        : preferClaudeTarget && claudeLowTarget
+          ? `passa a ${claudeLowTarget} nel selettore modello`
+          : `passa a ${gemLowTarget || 'Gemini 4 Hydrogen (Low)'} o delega a flash_lite`;
     return {
       mismatchType: 'OVERPROVISIONED_UI_MODEL',
       uiModelTier,
-      recommendation: `Modello UI '${cleanUiModel}' (HIGH) sovradimensionato per un task LOW: passa a Flash/Low o delega a flash_lite per risparmiare quota e ~20s.`
+      recommendation: `Modello UI '${cleanUiModel}' (HIGH) sovradimensionato per un task LOW: ${lowHint}.`
     };
   }
 
   if (uiModelTier === 'LOW' && promptTier === 'HIGH') {
+    const claudeHighTarget = preferClaudeTarget
+      ? pickHealthyTierLabel(pools.claude, 'HIGH', 'Claude Opus 5.5 (High)')
+      : null;
+    const gemHighTarget = !pools.gemini.exhausted
+      ? pickHealthyTierLabel(pools.gemini, 'HIGH', 'Gemini 4 Carbon (High)')
+      : null;
+    const chosenHigh = claudeHighTarget || gemHighTarget;
+    const isSameHigh =
+      chosenHigh && normalizeCanonicalModelId(chosenHigh) === normalizeCanonicalModelId(cleanUiModel);
+    const highHint =
+      allAvailableExhausted || (isSameHigh && pools.gemini.exhausted) || !chosenHigh
+        ? 'le varianti HIGH risultano a quota esaurita (attendi il rinnovo delle quote)'
+        : preferClaudeTarget && claudeHighTarget && !isSameHigh
+          ? `passa il selettore UI su ${claudeHighTarget}`
+          : `passa il selettore UI su ${gemHighTarget || 'Gemini 4 Carbon (High)'} / Orchestrator (Carbon) o delega a invoke_subagent con Model: 'pro'`;
     return {
       mismatchType: 'UNDERPROVISIONED_UI_MODEL',
       uiModelTier,
-      recommendation: `Modello UI '${cleanUiModel}' (LOW) sottodimensionato per un task architetturale HIGH: passa il selettore UI su High o delega il ragionamento a invoke_subagent con Model: 'pro'.`
+      recommendation: `Modello UI '${cleanUiModel}' (LOW) sottodimensionato per un task architetturale HIGH: ${highHint}.`
     };
   }
 
@@ -658,6 +897,376 @@ const DEFAULT_ALT_UI_BY_ARCHETYPE = Object.freeze({
   R6_DEEP_ARCH_TRADEOFF: 'Orchestrator (Carbon)'
 });
 
+export const DEFAULT_CLAUDE_FALLBACK_BY_ARCHETYPE = Object.freeze({
+  R1_MECHANICAL_OPS: Object.freeze({
+    primaryUiModel: 'Claude Sonnet 5.5 (Low)',
+    alternativeUiModel: 'Claude Sonnet 5.5 (Medium)',
+    slug: 'claude-sonnet-5-5-low'
+  }),
+  R2_QUICK_LOOKUP_MICROEDIT: Object.freeze({
+    primaryUiModel: 'Claude Sonnet 5.5 (Low)',
+    alternativeUiModel: 'Claude Sonnet 5.5 (Medium)',
+    slug: 'claude-sonnet-5-5-low'
+  }),
+  R3_CODE_INSPECTION: Object.freeze({
+    primaryUiModel: 'Claude Sonnet 5.5 (Medium)',
+    alternativeUiModel: 'Claude Sonnet 5.5 (Low)',
+    slug: 'claude-sonnet-5-5-medium'
+  }),
+  R4_SINGLE_MODULE_DEV: Object.freeze({
+    primaryUiModel: 'Claude Sonnet 5.5 (Medium)',
+    alternativeUiModel: 'Claude Opus 5.5 (Medium)',
+    slug: 'claude-sonnet-5-5-medium'
+  }),
+  R5_MULTI_FILE_REFACTOR: Object.freeze({
+    primaryUiModel: 'Claude Opus 5.5 (High)',
+    alternativeUiModel: 'Claude Sonnet 5.5 (High)',
+    slug: 'claude-opus-5-5-high'
+  }),
+  R6_DEEP_ARCH_TRADEOFF: Object.freeze({
+    primaryUiModel: 'Claude Opus 5.5 (High)',
+    alternativeUiModel: 'Claude Opus 5.5 (Medium)',
+    slug: 'claude-opus-5-5-high'
+  })
+});
+
+export const DEFAULT_GEMINI_FALLBACK_BY_ARCHETYPE = Object.freeze({
+  R1_MECHANICAL_OPS: Object.freeze({
+    primaryUiModel: 'Gemini 4 Hydrogen (Low)',
+    alternativeUiModel: 'Gemini 4 Hydrogen (Medium)',
+    slug: 'gemini-4-hydrogen-low'
+  }),
+  R2_QUICK_LOOKUP_MICROEDIT: Object.freeze({
+    primaryUiModel: 'Gemini 4 Hydrogen (Low)',
+    alternativeUiModel: 'Gemini 4 Hydrogen (Medium)',
+    slug: 'gemini-4-hydrogen-low'
+  }),
+  R3_CODE_INSPECTION: Object.freeze({
+    primaryUiModel: 'Gemini 4 Neon (Medium)',
+    alternativeUiModel: 'Orchestrator (Argon)',
+    slug: 'gemini-4-neon-medium'
+  }),
+  R4_SINGLE_MODULE_DEV: Object.freeze({
+    primaryUiModel: 'Gemini 4 Neon (Medium)',
+    alternativeUiModel: 'Orchestrator (Neon)',
+    slug: 'gemini-4-neon-medium'
+  }),
+  R5_MULTI_FILE_REFACTOR: Object.freeze({
+    primaryUiModel: 'Orchestrator (Carbon)',
+    alternativeUiModel: 'Orchestrator (Neon)',
+    slug: 'gemini-pro-orchestrator'
+  }),
+  R6_DEEP_ARCH_TRADEOFF: Object.freeze({
+    primaryUiModel: 'Gemini 4 Carbon (High)',
+    alternativeUiModel: 'Gemini 4 Neon (High)',
+    slug: 'gemini-4-carbon-high'
+  })
+});
+
+/**
+ * Resolves the runtime slug (suitable for `swarm{action:"model"}` or `CreateConversation`)
+ * for a UI model label using the registry or canonical ID normalization.
+ *
+ * @param {string | null | undefined} uiModelLabel
+ * @param {object} [registry]
+ * @returns {string | null}
+ */
+export function resolveRuntimeModelSlug(uiModelLabel, registry) {
+  const clean = sanitizeModelSelectionName(uiModelLabel);
+  if (!clean) return null;
+  if (/^Orchestrator\s*\(\s*Carbon\s*\)$/i.test(clean) || /^gemini-pro-orchestrator$/i.test(clean)) {
+    return 'gemini-pro-orchestrator';
+  }
+  const orchMatch =
+    clean.match(/^Orchestrator\s*\(\s*([a-z0-9]+)\s*\)$/i) ||
+    clean.match(/^gemini-pro-orchestrator-([a-z0-9]+)$/i);
+  if (orchMatch) return `gemini-pro-orchestrator-${orchMatch[1].toLowerCase()}`;
+
+  // Normalize runtime '-tiered-' slugs (e.g. 'gemini-4-carbon-tiered-high') to standard human/slug form
+  const normalizedHuman = formatHumanModelLabel(clean);
+  const candidatesLower = [...new Set([clean.toLowerCase(), normalizedHuman.toLowerCase()].filter(Boolean))];
+
+  if (registry?.swarmDisplayNames) {
+    for (const cand of candidatesLower) {
+      if (registry.swarmDisplayNames[cand]) return cand;
+    }
+    for (const [slug, disp] of Object.entries(registry.swarmDisplayNames)) {
+      if (typeof disp === 'string' && candidatesLower.includes(disp.toLowerCase())) {
+        return slug;
+      }
+    }
+  }
+  for (const cand of candidatesLower) {
+    const modelEntry = registry?.models?.[cand];
+    if (modelEntry?.slug) return modelEntry.slug;
+  }
+  return normalizeCanonicalModelId(normalizedHuman || clean) || null;
+}
+
+/**
+ * Evaluates live quota remaining %, reset timestamps, and runtime exhaustion flags across
+ * the independent 'gemini' and 'claude' provider pools.
+ * Automatically resets exhausted pools once `quota_resets` / `resetsAtMs` has passed.
+ *
+ * @param {object} [registry]
+ * @param {number} [nowMs]
+ */
+export function evaluateProviderQuotaPools(registry, nowMs = Date.now()) {
+  const reg = registry || createDefaultCapabilityRegistry();
+  const policy = reg.lutConfig?.quotaFallbackPolicy || {};
+  const enabled = policy.enabled !== false;
+  const warningThresholdPct =
+    typeof policy.warningThresholdPct === 'number' ? policy.warningThresholdPct : 10;
+  const criticalThresholdPct =
+    typeof policy.criticalThresholdPct === 'number' ? policy.criticalThresholdPct : 0;
+
+  const buildPoolSummary = (provider) => {
+    let minPct = null;
+    let maxPct = null;
+    let minPctResetIso = null;
+    let minPctResetMs = null;
+    let anyActiveResetIso = null;
+    let anyActiveResetMs = null;
+    let modelCount = 0;
+    const exhaustedSlugs = [];
+    const healthySlugs = [];
+
+    const runtimeIdSet =
+      Array.isArray(reg.allRuntimeModels) && reg.allRuntimeModels.length > 0
+        ? new Set(reg.allRuntimeModels.map((s) => String(s).toLowerCase()))
+        : null;
+
+    for (const [slug, qInfo] of Object.entries(reg.liveQuotas || {})) {
+      if (!qInfo || typeof qInfo !== 'object') continue;
+      if (runtimeIdSet && !runtimeIdSet.has(slug.toLowerCase())) continue;
+      if (extractModelProvider(slug) !== provider) continue;
+      const { effectivePct, hasValidReset, parsedReset, windowAlreadyReset } =
+        computeSlugEffectiveQuotaPct(qInfo, nowMs);
+      if (effectivePct === null) continue;
+      modelCount += 1;
+
+      if (effectivePct <= criticalThresholdPct) {
+        exhaustedSlugs.push(slug.toLowerCase());
+      } else {
+        healthySlugs.push(slug.toLowerCase());
+      }
+
+      if (minPct === null || effectivePct < minPct) {
+        minPct = effectivePct;
+        minPctResetMs = hasValidReset && !windowAlreadyReset ? parsedReset : null;
+        minPctResetIso = hasValidReset && !windowAlreadyReset ? qInfo.quota_resets : null;
+      } else if (
+        effectivePct === minPct &&
+        hasValidReset &&
+        !windowAlreadyReset &&
+        (minPctResetMs === null || parsedReset > minPctResetMs)
+      ) {
+        minPctResetMs = parsedReset;
+        minPctResetIso = qInfo.quota_resets;
+      }
+
+      if (maxPct === null || effectivePct > maxPct) {
+        maxPct = effectivePct;
+      }
+      if (hasValidReset && !windowAlreadyReset) {
+        if (anyActiveResetMs === null || parsedReset > anyActiveResetMs) {
+          anyActiveResetMs = parsedReset;
+          anyActiveResetIso = qInfo.quota_resets;
+        }
+      }
+    }
+
+    let latestResetIso = minPctResetIso || anyActiveResetIso;
+
+    const runtimeState = reg.providerQuotaState?.[provider] || null;
+    const runtimeResetsMs =
+      typeof runtimeState?.resetsAtMs === 'number'
+        ? runtimeState.resetsAtMs
+        : typeof runtimeState?.resetsIso === 'string'
+          ? Date.parse(runtimeState.resetsIso)
+          : NaN;
+    const runtimeStillExhausted = Boolean(
+      runtimeState?.exhausted &&
+        (!Number.isFinite(runtimeResetsMs) || runtimeResetsMs > nowMs)
+    );
+
+    if (runtimeStillExhausted) {
+      minPct = 0;
+      maxPct = 0;
+      if (healthySlugs.length > 0) {
+        for (const s of healthySlugs) {
+          if (!exhaustedSlugs.includes(s)) exhaustedSlugs.push(s);
+        }
+        healthySlugs.length = 0;
+      }
+      if (runtimeState?.resetsIso) {
+        latestResetIso = runtimeState.resetsIso;
+      }
+    }
+
+    const hasCatalogProvider = runtimeIdSet
+      ? [...runtimeIdSet].some((slug) => extractModelProvider(slug) === provider)
+      : modelCount > 0 ||
+        Object.keys(reg.swarmDisplayNames || {}).some((slug) => extractModelProvider(slug) === provider);
+    const rosterHasProvider =
+      Array.isArray(reg.availableRoster) && reg.availableRoster.length > 0
+        ? reg.availableRoster.some((slug) => extractModelProvider(slug) === provider) || hasCatalogProvider
+        : true;
+
+    const allQuotedExhausted =
+      maxPct !== null ? maxPct <= criticalThresholdPct : false;
+    const partiallyExhausted =
+      !runtimeStillExhausted &&
+      !allQuotedExhausted &&
+      minPct !== null &&
+      minPct <= criticalThresholdPct;
+    const effectivePoolPct =
+      runtimeStillExhausted || allQuotedExhausted ? 0 : (partiallyExhausted ? maxPct : minPct);
+
+    let state = 'OK';
+    if (enabled && (runtimeStillExhausted || allQuotedExhausted)) {
+      state = 'EXHAUSTED';
+    } else if (
+      enabled &&
+      effectivePoolPct !== null &&
+      effectivePoolPct > criticalThresholdPct &&
+      effectivePoolPct <= warningThresholdPct
+    ) {
+      state = 'LOW_WARNING';
+    }
+
+    return {
+      provider,
+      state,
+      exhausted: state === 'EXHAUSTED',
+      partiallyExhausted,
+      lowWarning: state === 'LOW_WARNING',
+      remainingPct: effectivePoolPct,
+      minModelRemainingPct: minPct,
+      maxModelRemainingPct: maxPct,
+      exhaustedSlugs,
+      healthySlugs,
+      resetsIso: latestResetIso,
+      modelCount,
+      availableInRoster: rosterHasProvider,
+      exhaustedReason: runtimeStillExhausted ? runtimeState?.reason || 'runtime_quota_error' : null
+    };
+  };
+
+  return {
+    enabled,
+    warningThresholdPct,
+    criticalThresholdPct,
+    gemini: buildPoolSummary('gemini'),
+    claude: buildPoolSummary('claude')
+  };
+}
+
+/**
+ * Marks a provider pool ('gemini' or 'claude') as exhausted due to a runtime token/quota error,
+ * automatically binding expiration to its known `quota_resets` window (or 1h default TTL).
+ *
+ * @param {object} registry
+ * @param {string} providerOrModel
+ * @param {{ reason?: string, nowMs?: number, ttlMs?: number, resetsIso?: string }} [options]
+ */
+export function recordProviderQuotaExhaustion(registry, providerOrModel, options = {}) {
+  const cloned = registry ? JSON.parse(JSON.stringify(registry)) : createDefaultCapabilityRegistry();
+  const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
+  const ttlMs = typeof options.ttlMs === 'number' && options.ttlMs > 0 ? options.ttlMs : 3600_000;
+  const raw = sanitizeModelSelectionName(providerOrModel).toLowerCase();
+  const provider =
+    raw === 'gemini' || raw === 'claude' ? raw : extractModelProvider(providerOrModel);
+  if (provider !== 'gemini' && provider !== 'claude') return cloned;
+
+  const validCustomResetMs =
+    typeof options.resetsIso === 'string' && Number.isFinite(Date.parse(options.resetsIso))
+      ? Date.parse(options.resetsIso)
+      : NaN;
+  let resetsIso = Number.isFinite(validCustomResetMs) ? options.resetsIso : null;
+  const exactModelSlug = resolveRuntimeModelSlug(providerOrModel, cloned);
+  if (!resetsIso && cloned.liveQuotas) {
+    if (exactModelSlug && cloned.liveQuotas[exactModelSlug]) {
+      const exactTs = Date.parse(cloned.liveQuotas[exactModelSlug]?.quota_resets || '');
+      if (Number.isFinite(exactTs) && exactTs > nowMs) {
+        resetsIso = cloned.liveQuotas[exactModelSlug].quota_resets;
+      }
+    }
+    if (!resetsIso) {
+      let bestExhaustedIso = null;
+      let fallbackIso = null;
+      for (const [slug, qInfo] of Object.entries(cloned.liveQuotas)) {
+        if (extractModelProvider(slug) === provider && typeof qInfo?.quota_resets === 'string') {
+          const ts = Date.parse(qInfo.quota_resets);
+          if (Number.isFinite(ts) && ts > nowMs) {
+            if (!fallbackIso) fallbackIso = qInfo.quota_resets;
+            const pct = parseQuotaRemainingPct(qInfo.quota_remaining);
+            if (pct !== null && pct <= 0 && !bestExhaustedIso) {
+              bestExhaustedIso = qInfo.quota_resets;
+            }
+          }
+        }
+      }
+      resetsIso = bestExhaustedIso || fallbackIso;
+    }
+  }
+  const resetsAtMs = resetsIso && Number.isFinite(Date.parse(resetsIso))
+    ? Date.parse(resetsIso)
+    : nowMs + ttlMs;
+  if (!resetsIso) {
+    resetsIso = new Date(resetsAtMs).toISOString();
+  }
+
+  if (!cloned.providerQuotaState || typeof cloned.providerQuotaState !== 'object') {
+    cloned.providerQuotaState = {};
+  }
+  cloned.providerQuotaState[provider] = {
+    exhausted: true,
+    exhaustedAtMs: nowMs,
+    resetsAtMs,
+    resetsIso,
+    reason: options.reason || 'runtime_quota_exhausted'
+  };
+  cloned.updatedAtMs = nowMs;
+  return cloned;
+}
+
+/**
+ * Clears runtime quota exhaustion flags for one or both provider pools.
+ *
+ * @param {object} registry
+ * @param {'gemini' | 'claude' | 'all'} [provider]
+ */
+export function clearProviderQuotaExhaustion(registry, provider = 'all') {
+  const cloned = registry ? JSON.parse(JSON.stringify(registry)) : createDefaultCapabilityRegistry();
+  const criticalPct =
+    typeof cloned.lutConfig?.quotaFallbackPolicy?.criticalThresholdPct === 'number'
+      ? cloned.lutConfig.quotaFallbackPolicy.criticalThresholdPct
+      : 0;
+  if (!cloned.providerQuotaState || typeof cloned.providerQuotaState !== 'object') {
+    cloned.providerQuotaState = {};
+  } else if (provider === 'all') {
+    cloned.providerQuotaState = {};
+  } else {
+    delete cloned.providerQuotaState[provider];
+  }
+
+  // Also clear synced 0% entries in liveQuotas for the target provider so manual CLI clear immediately unblocks routing
+  if (cloned.liveQuotas && typeof cloned.liveQuotas === 'object') {
+    for (const [slug, qInfo] of Object.entries(cloned.liveQuotas)) {
+      const slugProv = extractModelProvider(slug);
+      if (provider !== 'all' && slugProv !== provider) continue;
+      const pct = parseQuotaRemainingPct(qInfo?.quota_remaining);
+      if (pct !== null && pct <= criticalPct) {
+        delete cloned.liveQuotas[slug];
+      }
+    }
+  }
+
+  cloned.updatedAtMs = Date.now();
+  return cloned;
+}
+
 const IS_ARCH_PLAN_OR_AUDIT_RX =
   /\b(?:fai\s+un\s+piano|audit\b|verifica\s+(?:approfondita|architetturale|completa|integrit[aà])|pro\s+e\s+contro|vantaggi\s+e\s+svantaggi|trade[- ]?off|come\s+conviene|strategi\w+\s+conviene|approcci\w+\s+miglior\w+|progett\w+|analizza\s+il\s+problema)\b/i;
 
@@ -672,8 +1281,9 @@ const IS_MUTATIVE_REFACTOR_RX =
  * @param {object} [registry]
  * @param {string | null | undefined} [activeUiModel]
  */
-export function resolveLutRoute(archetypeId, registry, activeUiModel) {
+export function resolveLutRoute(archetypeId, registry, activeUiModel, options = {}) {
   const reg = registry || createDefaultCapabilityRegistry();
+  const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
   const arch = PROMPT_ARCHETYPES[archetypeId] || PROMPT_ARCHETYPES.R4_SINGLE_MODULE_DEV;
   const calibratedTarget = reg.lutCalibration?.archetypeTargets?.[arch.archetypeId] || null;
   let recommendedOrchestrator = DEFAULT_ORCHESTRATOR_BY_ARCHETYPE[arch.archetypeId] || null;
@@ -699,7 +1309,7 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
   }
 
   let recommendedUiModel = calibratedTarget?.primaryUiModel || null;
-  const alternativeUiModel =
+  let alternativeUiModel =
     calibratedTarget?.alternativeUiModel || DEFAULT_ALT_UI_BY_ARCHETYPE[arch.archetypeId] || null;
 
   if (!recommendedUiModel) {
@@ -708,22 +1318,253 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
     } else {
       const candidates = Object.entries(reg.models || {})
         .filter(([, m]) => m && m.tier === arch.tier && m.source === 'auto-discovered')
-        .sort((a, b) => (b[1].samples || 0) - (a[1].samples || 0));
+        .sort((a, b) => {
+          const sampleDiff = (b[1].samples || 0) - (a[1].samples || 0);
+          if (sampleDiff !== 0) return sampleDiff;
+          const aGem = extractModelProvider(a[1].displayName || a[0]) === 'gemini' ? 1 : 0;
+          const bGem = extractModelProvider(b[1].displayName || b[0]) === 'gemini' ? 1 : 0;
+          return bGem - aGem;
+        });
       recommendedUiModel =
         candidates.length > 0
           ? candidates[0][1].displayName || formatHumanModelLabel(candidates[0][0])
           : arch.tier === 'HIGH'
             ? 'Gemini 4 Carbon (High)'
             : arch.tier === 'MEDIUM'
-              ? 'Gemini 4 Argon (Medium)'
+              ? 'Gemini 4 Neon (Medium)'
               : 'Gemini 4 Hydrogen (Low)';
     }
+  }
+
+  const cleanActive = sanitizeModelSelectionName(activeUiModel);
+  const hasExplicitActive = Boolean(cleanActive && !/^(?:auto|none|default)$/i.test(cleanActive));
+  const activeProvider = hasExplicitActive ? extractModelProvider(cleanActive) : null;
+  const primaryProvider = extractModelProvider(recommendedUiModel) === 'claude' ? 'claude' : 'gemini';
+
+  const claudeFallbackDef = DEFAULT_CLAUDE_FALLBACK_BY_ARCHETYPE[arch.archetypeId] || DEFAULT_CLAUDE_FALLBACK_BY_ARCHETYPE.R4_SINGLE_MODULE_DEV;
+  const geminiFallbackDef = DEFAULT_GEMINI_FALLBACK_BY_ARCHETYPE[arch.archetypeId] || DEFAULT_GEMINI_FALLBACK_BY_ARCHETYPE.R4_SINGLE_MODULE_DEV;
+
+  const rawClaudeFallbackUiModel =
+    calibratedTarget?.claudeFallbackUiModel || claudeFallbackDef.primaryUiModel;
+  const rawClaudeFallbackAltUiModel =
+    calibratedTarget?.claudeFallbackAlternativeUiModel || claudeFallbackDef.alternativeUiModel;
+  const geminiFallbackUiModel =
+    primaryProvider === 'gemini' ? recommendedUiModel : geminiFallbackDef.primaryUiModel;
+  const geminiFallbackAltUiModel =
+    primaryProvider === 'gemini'
+      ? alternativeUiModel || geminiFallbackDef.alternativeUiModel
+      : geminiFallbackDef.alternativeUiModel;
+
+  const pools = evaluateProviderQuotaPools(reg, nowMs);
+  const runtimeIdSetForResolve =
+    Array.isArray(reg.allRuntimeModels) && reg.allRuntimeModels.length > 0
+      ? new Set(reg.allRuntimeModels.map((s) => String(s).toLowerCase()))
+      : null;
+
+  // Strictly checks actual 0% quota exhaustion (never falsely flags newly released un-synced models as 0%)
+  const isModelSlugExhausted = (label) => {
+    if (!label) return false;
+    const prov = extractModelProvider(label);
+    if (prov !== 'gemini' && prov !== 'claude') return false;
+    const pSummary = pools[prov];
+    if (pSummary?.exhausted) return true;
+    const slug = resolveRuntimeModelSlug(label, reg);
+    return Boolean(slug && Array.isArray(pSummary?.exhaustedSlugs) && pSummary.exhaustedSlugs.includes(slug));
+  };
+
+  // Target selection filter: must not be quota-exhausted AND must exist in runtime catalog when catalog is synced
+  const isCandidateSelectable = (label) => {
+    if (!label || isModelSlugExhausted(label)) return false;
+    if (!runtimeIdSetForResolve) return true;
+    const slug = resolveRuntimeModelSlug(label, reg);
+    return !slug || runtimeIdSetForResolve.has(slug);
+  };
+
+  const resolveModelEffectivePct = (label, fallbackPool) => {
+    if (fallbackPool?.exhausted) return 0;
+    const slug = label ? resolveRuntimeModelSlug(label, reg) : null;
+    if (slug && (!runtimeIdSetForResolve || runtimeIdSetForResolve.has(slug))) {
+      const qInfo = reg.liveQuotas?.[slug];
+      const { effectivePct } = computeSlugEffectiveQuotaPct(qInfo, nowMs);
+      if (effectivePct !== null) return effectivePct;
+    }
+    return fallbackPool?.remainingPct ?? null;
+  };
+
+  const pickHealthyInPool = (preferredLabels, poolSummary) => {
+    for (const cand of preferredLabels) {
+      if (cand && isCandidateSelectable(cand)) return cand;
+    }
+    const healthySlugs = Array.isArray(poolSummary?.healthySlugs) ? poolSummary.healthySlugs : [];
+    if (healthySlugs.length === 0) return preferredLabels.find(Boolean) || null;
+    const tierRanked = [...healthySlugs].sort((a, b) => {
+      const aLabel = reg.swarmDisplayNames?.[a] || formatHumanModelLabel(a);
+      const bLabel = reg.swarmDisplayNames?.[b] || formatHumanModelLabel(b);
+      const aMatch = inferModelCapability(aLabel).tier === arch.tier ? 1 : 0;
+      const bMatch = inferModelCapability(bLabel).tier === arch.tier ? 1 : 0;
+      return bMatch - aMatch;
+    });
+    const bestSlug = tierRanked[0];
+    return reg.swarmDisplayNames?.[bestSlug] || formatHumanModelLabel(bestSlug);
+  };
+
+  const claudeFallbackUiModel = !pools.claude.exhausted
+    ? pickHealthyInPool([rawClaudeFallbackUiModel, rawClaudeFallbackAltUiModel], pools.claude)
+    : rawClaudeFallbackUiModel;
+  const claudeFallbackAltUiModel = !pools.claude.exhausted
+    ? [rawClaudeFallbackUiModel, rawClaudeFallbackAltUiModel].find(
+        (c) => c && c !== claudeFallbackUiModel && isCandidateSelectable(c)
+      ) || null
+    : rawClaudeFallbackAltUiModel;
+
+  const referenceProvider = activeProvider === 'claude' || activeProvider === 'gemini'
+    ? activeProvider
+    : primaryProvider;
+  const oppositeProvider = referenceProvider === 'gemini' ? 'claude' : 'gemini';
+  const refPool = pools[referenceProvider];
+  const oppPool = pools[oppositeProvider];
+
+  const rawCrossCandidates =
+    referenceProvider === 'gemini'
+      ? [claudeFallbackUiModel, claudeFallbackAltUiModel]
+      : [geminiFallbackUiModel, geminiFallbackAltUiModel];
+  const crossFallbackUiModel = pickHealthyInPool(rawCrossCandidates, oppPool);
+  const crossFallbackAltUiModel =
+    rawCrossCandidates.find((c) => c && c !== crossFallbackUiModel && !isModelSlugExhausted(c)) || null;
+  const crossFallbackSlug = resolveRuntimeModelSlug(crossFallbackUiModel, reg);
+
+  const activeEffectivePct = hasExplicitActive
+    ? resolveModelEffectivePct(cleanActive, refPool)
+    : (refPool?.remainingPct ?? null);
+
+  let quotaFallback = {
+    active: false,
+    state: 'OK',
+    sourceProvider: referenceProvider,
+    sourceLabel: referenceProvider === 'claude' ? 'Pool Claude' : 'Pool Gemini/Orchestrator',
+    targetProvider: oppositeProvider,
+    sourceRemainingPct: activeEffectivePct,
+    targetRemainingPct: oppPool?.remainingPct ?? null,
+    sourceResetsIso: refPool?.resetsIso ?? null,
+    fallbackUiModel: crossFallbackUiModel,
+    fallbackAlternativeUiModel: crossFallbackAltUiModel,
+    fallbackModelSlug: crossFallbackSlug
+  };
+
+  // 1. Cross-provider promotion when primary pool is EXHAUSTED and opposite pool is available.
+  // 2. Provider-affinity preservation when the user explicitly selected a healthy Claude model (`activeProvider === 'claude'`),
+  //    keeping `recommendedUiModel` aligned with `evaluateUiModelAlignment` within the Claude family.
+  const primaryPool = pools[primaryProvider];
+  const primaryOppProvider = primaryProvider === 'gemini' ? 'claude' : 'gemini';
+  const primaryOppPool = pools[primaryOppProvider];
+  if (primaryPool?.exhausted && !primaryOppPool?.exhausted && primaryOppPool?.availableInRoster) {
+    const oppCandidates =
+      primaryProvider === 'gemini'
+        ? [claudeFallbackUiModel, claudeFallbackAltUiModel]
+        : [geminiFallbackUiModel, geminiFallbackAltUiModel];
+    recommendedUiModel = pickHealthyInPool(oppCandidates, primaryOppPool);
+    alternativeUiModel =
+      oppCandidates.find((c) => c && c !== recommendedUiModel && !isModelSlugExhausted(c)) || null;
+  } else if (
+    activeProvider === 'claude' &&
+    !pools.claude.exhausted &&
+    primaryProvider === 'gemini'
+  ) {
+    recommendedUiModel = claudeFallbackUiModel;
+    alternativeUiModel = claudeFallbackAltUiModel;
+  }
+
+  // Intra-provider heterogeneous quota or missing-from-roster guard on target recommendation
+  if (!isCandidateSelectable(recommendedUiModel)) {
+    const recProv = extractModelProvider(recommendedUiModel);
+    const samePoolHealthy = pickHealthyInPool(
+      [alternativeUiModel],
+      recProv === 'claude' || recProv === 'gemini' ? pools[recProv] : null
+    );
+    if (samePoolHealthy && isCandidateSelectable(samePoolHealthy)) {
+      recommendedUiModel = samePoolHealthy;
+      alternativeUiModel = null;
+    } else if (
+      !oppPool?.exhausted &&
+      oppPool?.availableInRoster &&
+      crossFallbackUiModel &&
+      isCandidateSelectable(crossFallbackUiModel)
+    ) {
+      recommendedUiModel = crossFallbackUiModel;
+      alternativeUiModel = crossFallbackAltUiModel;
+    }
+  }
+  if (pools.gemini.exhausted || extractModelProvider(recommendedUiModel) === 'claude') {
+    recommendedOrchestrator = null;
+  }
+
+  const activeSpecificSlugExhausted = hasExplicitActive ? isModelSlugExhausted(cleanActive) : false;
+  const noOppositeFallbackAvailable = !oppPool?.availableInRoster || Boolean(oppPool?.exhausted);
+  if (refPool?.exhausted && noOppositeFallbackAvailable) {
+    quotaFallback = {
+      ...quotaFallback,
+      active: true,
+      state: 'BOTH_EXHAUSTED',
+      sourceRemainingPct: 0,
+      targetResetsIso: oppPool?.availableInRoster ? (oppPool?.resetsIso ?? null) : null
+    };
+  } else if (refPool?.exhausted && !oppPool?.exhausted && oppPool?.availableInRoster) {
+    const healthyTarget = !isModelSlugExhausted(recommendedUiModel)
+      ? recommendedUiModel
+      : crossFallbackUiModel;
+    quotaFallback = {
+      ...quotaFallback,
+      active: true,
+      state: 'EXHAUSTED',
+      sourceRemainingPct: 0,
+      fallbackUiModel: healthyTarget,
+      fallbackAlternativeUiModel: alternativeUiModel,
+      fallbackModelSlug: resolveRuntimeModelSlug(healthyTarget, reg)
+    };
+  } else if (activeSpecificSlugExhausted && !isModelSlugExhausted(recommendedUiModel)) {
+    const healthyTargetProv = extractModelProvider(recommendedUiModel);
+    const activeSlug = resolveRuntimeModelSlug(cleanActive, reg);
+    const specificResetIso =
+      (activeSlug && reg.liveQuotas?.[activeSlug]?.quota_resets) || refPool?.resetsIso || null;
+    quotaFallback = {
+      ...quotaFallback,
+      active: true,
+      state: 'EXHAUSTED',
+      sourceLabel: formatHumanModelLabel(cleanActive),
+      targetProvider: healthyTargetProv === 'claude' || healthyTargetProv === 'gemini' ? healthyTargetProv : oppositeProvider,
+      sourceRemainingPct: 0,
+      targetRemainingPct: resolveModelEffectivePct(recommendedUiModel, pools[healthyTargetProv]),
+      sourceResetsIso: specificResetIso,
+      fallbackUiModel: recommendedUiModel,
+      fallbackAlternativeUiModel: alternativeUiModel,
+      fallbackModelSlug: resolveRuntimeModelSlug(recommendedUiModel, reg)
+    };
+  } else if (
+    pools.enabled &&
+    activeEffectivePct !== null &&
+    activeEffectivePct > pools.criticalThresholdPct &&
+    activeEffectivePct <= pools.warningThresholdPct &&
+    !oppPool?.exhausted &&
+    oppPool?.availableInRoster &&
+    crossFallbackUiModel &&
+    !isModelSlugExhausted(crossFallbackUiModel) &&
+    (oppPool.remainingPct === null || oppPool.remainingPct > activeEffectivePct)
+  ) {
+    quotaFallback = {
+      ...quotaFallback,
+      active: true,
+      state: 'LOW_WARNING',
+      sourceRemainingPct: activeEffectivePct
+    };
   }
 
   const desiredSubagentTier = calibratedTarget?.subagentModel || arch.defaultSubagentModel;
   const tierForSafeResolve =
     desiredSubagentTier === 'pro' ? 'HIGH' : desiredSubagentTier === 'flash' ? 'MEDIUM' : 'LOW';
-  const executionSubagentModel = resolveSafeSubagentModel(tierForSafeResolve, reg);
+  const executionSubagentModel = resolveSafeSubagentModel(tierForSafeResolve, reg, {
+    activeUiModel: cleanActive || recommendedUiModel,
+    nowMs
+  });
   const executionSubagentType = calibratedTarget?.subagentType || arch.defaultSubagentType;
 
   const buildLutResult = (switchAction, rationaleIt) => ({
@@ -731,16 +1572,61 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
     archetypeLabelIt: arch.labelIt,
     targetTier: arch.tier,
     recommendedUiModel,
+    recommendedModelSlug: resolveRuntimeModelSlug(recommendedUiModel, reg),
     alternativeUiModel,
+    claudeFallbackUiModel,
+    claudeFallbackSlug: resolveRuntimeModelSlug(claudeFallbackUiModel, reg),
     recommendedOrchestrator,
     executionSubagentModel,
     executionSubagentType,
+    quotaFallback,
     switchAction,
     rationaleIt
   });
 
-  const cleanActive = sanitizeModelSelectionName(activeUiModel);
-  if (!cleanActive || /^(?:auto|none|default)$/i.test(cleanActive) || arch.archetypeId === 'R1_MECHANICAL_OPS') {
+  if (!hasExplicitActive) {
+    return buildLutResult('NONE', null);
+  }
+
+  // All available quota pools are exhausted (both 'gemini' and 'claude' exhausted, or single-provider environment exhausted)
+  if (
+    (activeProvider === 'gemini' || activeProvider === 'claude') &&
+    pools[activeProvider]?.exhausted &&
+    (!pools[oppositeProvider]?.availableInRoster || pools[oppositeProvider]?.exhausted)
+  ) {
+    const gemReset = pools.gemini.resetsIso || 'n/d';
+    const claudeReset = pools.claude.availableInRoster ? (pools.claude.resetsIso || 'n/d') : 'non disponibile';
+    return buildLutResult(
+      'QUOTA_BOTH_EXHAUSTED',
+      `Nessun bacino con quota disponibile (Gemini reset ${gemReset}, Claude ${claudeReset}).`
+    );
+  }
+
+  // Immediate failover switch when the active UI model (or its entire provider pool) is EXHAUSTED
+  if (
+    (activeProvider === 'gemini' || activeProvider === 'claude') &&
+    ((pools[activeProvider]?.exhausted &&
+      !pools[oppositeProvider]?.exhausted &&
+      pools[oppositeProvider]?.availableInRoster) ||
+      (activeSpecificSlugExhausted && !isModelSlugExhausted(recommendedUiModel)))
+  ) {
+    const targetModelLabel = quotaFallback.fallbackUiModel || crossFallbackUiModel;
+    const targetProvLabel = extractModelProvider(targetModelLabel) === 'claude' ? 'Claude' : 'Gemini';
+    const provLabel = activeSpecificSlugExhausted && !pools[activeProvider]?.exhausted
+      ? formatHumanModelLabel(cleanActive)
+      : activeProvider === 'gemini'
+        ? 'Gemini/Orchestrator'
+        : 'Claude';
+    const resetNote = quotaFallback.sourceResetsIso
+      ? ` (reset ${quotaFallback.sourceResetsIso})`
+      : '';
+    return buildLutResult(
+      'QUOTA_FALLBACK_SWITCH',
+      `Quota ${provLabel} esaurita${resetNote}: attivo fallback su ${targetProvLabel} (${targetModelLabel}).`
+    );
+  }
+
+  if (arch.archetypeId === 'R1_MECHANICAL_OPS') {
     return buildLutResult('NONE', null);
   }
 
@@ -757,13 +1643,28 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
     : inferModelCapability(mappedDisplay || cleanActive).tier;
   const isXHigh = Boolean(explicitMode && /^xhigh$/i.test(explicitMode.modeLabel));
 
-  // Official-docs invariant: Antigravity Orchestrator natively swaps between Carbon/Argon and Hydrogen
+  // Official-docs invariant: Antigravity Orchestrator natively swaps between Carbon/Argon/Neon and Hydrogen
   if (roleClass === 'DYNAMIC_ORCHESTRATOR') {
     return buildLutResult('NONE', familyProfile?.officialSummaryIt || null);
   }
 
   const recFamilyProfile =
     reg.lutCalibration?.calibratedFamilies?.[extractModelBaseFamily(recommendedUiModel)] || null;
+
+  const TIER_RANK = { LOW: 1, MEDIUM: 2, HIGH: 3 };
+  const recExplicitMode = extractExplicitReasoningMode(recommendedUiModel);
+  const recTier = recExplicitMode
+    ? recExplicitMode.tier
+    : inferModelCapability(recommendedUiModel).tier;
+  const isSameAsActive = Boolean(
+    normalizeCanonicalModelId(recommendedUiModel) &&
+      normalizeCanonicalModelId(recommendedUiModel) === normalizeCanonicalModelId(cleanActive)
+  );
+  const hasHigherUiTarget = !isSameAsActive && (TIER_RANK[recTier] || 2) > (TIER_RANK[activeTier] || 2);
+  const hasLowerUiTarget = !isSameAsActive && (TIER_RANK[recTier] || 2) < (TIER_RANK[activeTier] || 2);
+  const hasDistinctSubagentTier = Boolean(
+    executionSubagentModel && executionSubagentModel !== 'inherit'
+  );
 
   // 1-Click Upgrade check (underprovisioned mode or lightweight fast model on complex multi-file/audit task)
   const isFastFamilyOnHigh =
@@ -774,7 +1675,10 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
     arch.archetypeId === 'R4_SINGLE_MODULE_DEV' && activeTier === 'LOW';
   const isLowOnHigh = arch.tier === 'HIGH' && activeTier === 'LOW';
 
-  if (isLowOnHigh || isLowOnMutativeMedium || isFastFamilyOnHigh) {
+  if (
+    (isLowOnHigh || isLowOnMutativeMedium || isFastFamilyOnHigh) &&
+    (hasHigherUiTarget || (isFastFamilyOnHigh && !isSameAsActive && recTier === 'HIGH') || hasDistinctSubagentTier)
+  ) {
     return buildLutResult(
       'ASK_1CLICK_UPGRADE',
       recFamilyProfile?.officialSummaryIt || `Richiede capacità ${arch.tier} (${arch.labelIt}).`
@@ -787,7 +1691,7 @@ export function resolveLutRoute(archetypeId, registry, activeUiModel) {
     (arch.archetypeId === 'R2_QUICK_LOOKUP_MICROEDIT' || arch.archetypeId === 'R3_CODE_INSPECTION') &&
     (roleClass === 'FRONTIER_HEAVYWEIGHT' || roleClass === 'EFFICIENT_CODING' || !roleClass);
 
-  if (isHeavyHighOnLight) {
+  if (isHeavyHighOnLight && hasLowerUiTarget) {
     return buildLutResult('SUGGEST_0CLICK_DOWNGRADE', recFamilyProfile?.officialSummaryIt || null);
   }
 
@@ -805,12 +1709,15 @@ export function evaluateMixedSessionOrchestratorHint({
   activeUiModel,
   registry,
   lutSnoozed = false,
-  orchestratorSuggestedAtMs = null
+  orchestratorSuggestedAtMs = null,
+  nowMs = Date.now()
 } = {}) {
   const cleanActive = sanitizeModelSelectionName(activeUiModel);
+  const pools = evaluateProviderQuotaPools(registry, nowMs);
   if (
     lutSnoozed ||
     orchestratorSuggestedAtMs ||
+    pools.gemini.exhausted ||
     !cleanActive ||
     /^(?:auto|none|default)$/i.test(cleanActive) ||
     isDynamicOrchestratorModel(cleanActive, registry)
@@ -914,9 +1821,13 @@ export function classifyPromptRoute(rawPrompt, options = {}) {
   const buildResult = (tier, score, reason, signals) => {
     const profile = COGNITIVE_PROFILES[tier] || COGNITIVE_PROFILES.MEDIUM;
     const archetypeId = resolveArchetype(tier, signals);
-    const lutRoute = resolveLutRoute(archetypeId, reg, options.activeUiModel);
-    const subagentModel = resolveSafeSubagentModel(tier, reg);
-    const alignment = evaluateUiModelAlignment(tier, options.activeUiModel, reg);
+    const lutRoute = resolveLutRoute(archetypeId, reg, options.activeUiModel, {
+      nowMs: options.nowMs
+    });
+    const subagentModel = lutRoute.executionSubagentModel;
+    const alignment = evaluateUiModelAlignment(tier, options.activeUiModel, reg, {
+      nowMs: options.nowMs
+    });
     return {
       tier,
       archetypeId,
@@ -1053,7 +1964,8 @@ export function classifyPromptRoute(rawPrompt, options = {}) {
  *   recalibratedModels: string[]
  * }}
  */
-export function discoverCapabilitiesFromTranscript(rawJsonl, existingRegistry) {
+export function discoverCapabilitiesFromTranscript(rawJsonl, existingRegistry, options = {}) {
+  const allowSwarmCatalogImport = options.allowSwarmCatalogImport !== false;
   const base = existingRegistry
     ? JSON.parse(JSON.stringify(existingRegistry))
     : createDefaultCapabilityRegistry();
@@ -1077,7 +1989,12 @@ export function discoverCapabilitiesFromTranscript(rawJsonl, existingRegistry) {
       (base.swarmDisplayNames && typeof base.swarmDisplayNames === 'object'
         ? base.swarmDisplayNames[rawLower]
         : null) || null;
-    const display = mapped ? sanitizeModelSelectionName(mapped) : sanitized;
+    const isTieredRuntimeSlug = !mapped && /[-_]tiered(?:[-_]|$)/i.test(sanitized);
+    const display = mapped
+      ? sanitizeModelSelectionName(mapped)
+      : isTieredRuntimeSlug
+        ? formatHumanModelLabel(sanitized)
+        : sanitized;
     return {
       key: display.toLowerCase(),
       displayName: display,
@@ -1143,8 +2060,21 @@ export function discoverCapabilitiesFromTranscript(rawJsonl, existingRegistry) {
     const isUserStep =
       step.type === 'USER_INPUT' || step.type === 'CORTEX_STEP_TYPE_USER_INPUT';
 
-    // 0. Probe embedded `swarm{action:"models"}` catalog JSON outputs in dedicated tool response steps only
+    // 0. Probe embedded `swarm{action:"models"}` catalog JSON outputs in dedicated swarm tool response steps only
+    //    (never from read_file/run_command fixtures, and never when stepTs is missing or predates rosterSyncedAtMs).
+    const stepToolName = String(
+      step.tool || step.tool_name || step.toolCall?.name || ''
+    ).toLowerCase();
+    const isExplicitNonSwarmTool = Boolean(stepToolName && stepToolName !== 'swarm');
+    const hasExistingRosterSync =
+      typeof base.rosterSyncedAtMs === 'number' && base.rosterSyncedAtMs > 0;
+    const isFreshSwarmStep =
+      stepToolName === 'swarm'
+        ? !hasExistingRosterSync || (typeof stepTs === 'number' && stepTs >= base.rosterSyncedAtMs)
+        : !isExplicitNonSwarmTool && !hasExistingRosterSync;
     if (
+      allowSwarmCatalogImport &&
+      isFreshSwarmStep &&
       !isUserStep &&
       step.type !== 'SYSTEM_MESSAGE' &&
       step.type !== 'PLANNER_RESPONSE' &&
@@ -1307,7 +2237,12 @@ export function cleanPollutedModelRegistry(registry) {
     if (!rawCleanKey || rawCleanKey === 'none') continue;
 
     const mappedDisplay = cloned.swarmDisplayNames?.[rawCleanKey] || null;
-    const cleanDisplay = mappedDisplay ? sanitizeModelSelectionName(mappedDisplay) : rawCleanDisplay;
+    const isTieredRuntimeSlug = !mappedDisplay && /[-_]tiered(?:[-_]|$)/i.test(rawCleanDisplay);
+    const cleanDisplay = mappedDisplay
+      ? sanitizeModelSelectionName(mappedDisplay)
+      : isTieredRuntimeSlug
+        ? formatHumanModelLabel(rawCleanDisplay)
+        : rawCleanDisplay;
     const cleanKey = cleanDisplay.toLowerCase();
     if (!cleanKey || cleanKey === 'none') continue;
 
@@ -1637,18 +2572,28 @@ export function extractLatestTurnSettingsChange(transcriptSource) {
 
 /**
  * Imports the live runtime model list returned by `swarm{action:"models"}` into the capability registry,
- * filtering by `providerFilter` ('gemini-ui' by default) and flagging newly introduced families
+ * filtering by `providerFilter` ('all' by default) and flagging newly introduced families
  * for one-time official-documentation LUT calibration.
  *
  * @param {object} registry
  * @param {{ models?: string[], display_names?: Record<string, string>, quotas?: Record<string, object> }} swarmPayload
- * @param {{ providerFilter?: 'gemini-ui' | 'all' }} [options]
+ * @param {{ providerFilter?: 'all' | 'gemini-ui' | 'claude-ui' }} [options]
  */
 export function importSwarmModelsCatalog(registry, swarmPayload = {}, options = {}) {
   const cloned = registry ? JSON.parse(JSON.stringify(registry)) : createDefaultCapabilityRegistry();
-  if (!cloned.lutConfig) cloned.lutConfig = { providerFilter: 'gemini-ui' };
-  if (options.providerFilter) cloned.lutConfig.providerFilter = options.providerFilter;
-  const providerFilter = cloned.lutConfig.providerFilter || 'gemini-ui';
+  if (!cloned.lutConfig) {
+    cloned.lutConfig = createDefaultCapabilityRegistry().lutConfig;
+  }
+  if (!cloned.lutConfig.quotaFallbackPolicy) {
+    cloned.lutConfig.quotaFallbackPolicy = createDefaultCapabilityRegistry().lutConfig.quotaFallbackPolicy;
+  }
+  const validOptionFilter = normalizeProviderFilter(options.providerFilter);
+  if (validOptionFilter) {
+    cloned.lutConfig.providerFilter = validOptionFilter;
+  } else {
+    cloned.lutConfig.providerFilter = normalizeProviderFilter(cloned.lutConfig.providerFilter) || 'all';
+  }
+  const providerFilter = cloned.lutConfig.providerFilter;
 
   const rawIds = Array.isArray(swarmPayload.models) ? swarmPayload.models : [];
   const displayNames =
@@ -1658,14 +2603,80 @@ export function importSwarmModelsCatalog(registry, swarmPayload = {}, options = 
   const quotas =
     swarmPayload.quotas && typeof swarmPayload.quotas === 'object' ? swarmPayload.quotas : {};
 
+  const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();
+  const criticalPct =
+    typeof cloned.lutConfig?.quotaFallbackPolicy?.criticalThresholdPct === 'number'
+      ? cloned.lutConfig.quotaFallbackPolicy.criticalThresholdPct
+      : 0;
+
   const filteredIds = rawIds
     .filter((id) => typeof id === 'string' && id.trim().length > 0)
     .filter((id) => {
       if (providerFilter === 'all') return true;
       const disp = displayNames[id] || '';
+      if (providerFilter === 'claude-ui') {
+        return /^claude-/i.test(id) || /^claude\b/i.test(disp);
+      }
       return /^(?:gemini-|orchestrator)/i.test(id) || /^(?:gemini\b|orchestrator\b)/i.test(disp);
     })
     .sort();
+
+  // Always update liveQuotas and display names across all providers so cross-provider fallback
+  // knows Claude's remaining quota even if providerFilter === 'gemini-ui'.
+  if (!cloned.swarmDisplayNames) cloned.swarmDisplayNames = {};
+  if (!cloned.liveQuotas) cloned.liveQuotas = {};
+  if (!cloned.providerQuotaState) cloned.providerQuotaState = {};
+
+  const normalizedRawSet = new Set(
+    rawIds
+      .filter((id) => typeof id === 'string' && id.trim().length > 0)
+      .map((id) => id.trim().toLowerCase())
+  );
+
+  // Prune retired model slugs from liveQuotas & swarmDisplayNames only when a valid full catalog sync runs
+  if (filteredIds.length > 0 && normalizedRawSet.size > 0) {
+    cloned.allRuntimeModels = [...normalizedRawSet].sort();
+    cloned.rosterSyncedAtMs = nowMs;
+    for (const oldKey of Object.keys(cloned.liveQuotas)) {
+      if (!normalizedRawSet.has(oldKey.toLowerCase())) {
+        delete cloned.liveQuotas[oldKey];
+      }
+    }
+    for (const oldKey of Object.keys(cloned.swarmDisplayNames)) {
+      if (!normalizedRawSet.has(oldKey.toLowerCase())) {
+        delete cloned.swarmDisplayNames[oldKey];
+      }
+    }
+  }
+
+  const provHasPositive = new Set();
+  const provHasExhausted = new Set();
+  for (const rawId of rawIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) continue;
+    const cleanKey = rawId.trim().toLowerCase();
+    const label = sanitizeModelSelectionName(displayNames[rawId] || formatHumanModelLabel(rawId));
+    if (label) cloned.swarmDisplayNames[cleanKey] = label;
+    if (quotas[rawId]) {
+      cloned.liveQuotas[cleanKey] = {
+        ...quotas[rawId],
+        observedAtMs: typeof quotas[rawId].observedAtMs === 'number' ? quotas[rawId].observedAtMs : nowMs
+      };
+      const pct = parseQuotaRemainingPct(quotas[rawId].quota_remaining);
+      const prov = extractModelProvider(rawId);
+      if (pct !== null && (prov === 'gemini' || prov === 'claude')) {
+        if (pct <= criticalPct) {
+          provHasExhausted.add(prov);
+        } else {
+          provHasPositive.add(prov);
+        }
+      }
+    }
+  }
+  // Whenever a fresh swarm{action:"models"} snapshot reports at least one model with quota > 0% for a provider,
+  // clear any coarse pool-wide runtime lock so liveQuotas per-slug truth (exhaustedSlugs vs healthySlugs) governs.
+  for (const prov of provHasPositive) {
+    delete cloned.providerQuotaState[prov];
+  }
 
   if (filteredIds.length === 0) {
     return {
@@ -1691,9 +2702,6 @@ export function importSwarmModelsCatalog(registry, swarmPayload = {}, options = 
   for (const slug of filteredIds) {
     const label = sanitizeModelSelectionName(displayNames[slug] || formatHumanModelLabel(slug));
     cloned.swarmDisplayNames[slug.toLowerCase()] = label;
-    if (quotas[slug]) {
-      cloned.liveQuotas[slug.toLowerCase()] = quotas[slug];
-    }
     const baseFam = extractModelBaseFamily(label);
     if (baseFam) discoveredFamilies.add(baseFam);
 
