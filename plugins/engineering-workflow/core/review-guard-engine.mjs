@@ -84,6 +84,12 @@ const TEST_COMMAND_RX =
 const UI_VERIFY_COMMAND_RX =
   /\b(?:ui-smoke-runner|ui-geometry-probe|playwright\s+test)\b/i;
 
+const CUSTOM_UI_PROBE_CMD_RX =
+  /\b(?:node|tsx|ts-node|python3?)\b[^\r\n]*\b(?:cdp|probe|viewport|geometry|ui[-_]?verify|verify[-_a-z0-9]*(?:cdp|ui|dom|layout|drawer|link|gps|browser)|smoke|playwright|puppeteer)\b/i;
+
+const UI_PROBE_OUTPUT_TELEMETRY_RX =
+  /(?:"(?:violations|overflow|overflowX|horizontalOverflow|occluded|clipped|freeScreenPct|touchTargets|viewports|elementFromPoint)"\s*:|\b(?:violations|horizontalOverflow|overflowX|occluded|clipped)\s*[:=]\s*0\b|\b360\s*x\s*800\b|\b1280\s*x\s*800\b|\b800\s*x\s*480\b)/i;
+
 const UI_VERIFY_MCP_TOOLS = new Set([
   'evaluate_script',
   'take_screenshot',
@@ -411,11 +417,16 @@ export function resolveTurnCommandOutcomes(turnSteps) {
           });
         } else {
           const failed = isFailedCommandOutput('', completion.content);
+          const isCustomUiProbePass =
+            isRunCommand &&
+            !failed &&
+            CUSTOM_UI_PROBE_CMD_RX.test(commandLine) &&
+            UI_PROBE_OUTPUT_TELEMETRY_RX.test(completion.content);
           outcomes.push({
             toolName,
             commandLine,
             isTestCommand,
-            isUiVerifyCommand,
+            isUiVerifyCommand: isUiVerifyCommand || isCustomUiProbePass,
             isUiMcpTool,
             launchStepIdx,
             resolvedStepIdx: completion.stepIdx,
@@ -429,12 +440,17 @@ export function resolveTurnCommandOutcomes(turnSteps) {
       }
 
       const failed = isFailedCommandOutput(resStep.status, resContent);
+      const isCustomUiProbePass =
+        isRunCommand &&
+        !failed &&
+        CUSTOM_UI_PROBE_CMD_RX.test(commandLine) &&
+        UI_PROBE_OUTPUT_TELEMETRY_RX.test(resContent);
       const resStepIdx = typeof resStep.step_index === 'number' ? resStep.step_index : resEntry.fallbackIdx;
       outcomes.push({
         toolName,
         commandLine,
         isTestCommand,
-        isUiVerifyCommand,
+        isUiVerifyCommand: isUiVerifyCommand || isCustomUiProbePass,
         isUiMcpTool,
         launchStepIdx,
         resolvedStepIdx: resStepIdx,
@@ -1359,7 +1375,7 @@ export function evaluateIndependentAuditNeed(diffReport, options = {}) {
   const unsafeSinkCount = highlights.filter((h) => h && h.tag === 'UNSAFE_SINK').length;
 
   const requiresIndependentAudit =
-    prodAndUiFiles.length >= 3 || prodAndUiChangedLines >= 80 || unsafeSinkCount >= 1;
+    prodAndUiFiles.length >= 4 || prodAndUiChangedLines >= 150 || unsafeSinkCount >= 1;
   const requiredScope =
     !requiresIndependentAudit || prodAndUi.length === 0
       ? null

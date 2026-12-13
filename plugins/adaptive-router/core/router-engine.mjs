@@ -2895,6 +2895,9 @@ export function applyOfficialDocsCalibration(registry, calibrationPayload = {}) 
 const PRE_TOOL_QUICK_LOOKUP_RX =
   /^(?:trova|cerca|elenca|dove\s+si\s+trova|find\b|locate\b|list\b|where\s+is\b)/i;
 
+const FAST_READONLY_AUDIT_ROLE_RX =
+  /\b(?:blind\s+(?:diff\s+critic|ux\s+auditor|skill\s+auditor|tone\s*&\s*integrity\s+auditor)|post-edit\s+first-principles\s+auditor)\b/i;
+
 /**
  * Detects whether the active session runs inside a dynamic Orchestrator (`Orchestrator` UI selection
  * or Antigravity's native two-phase `Plan -> Execute` protocol via `exit_plan_mode`/`enter_plan_mode` tool calls).
@@ -3094,25 +3097,30 @@ export function resolvePreToolSubagentRouting(input = {}, options = {}) {
       return passthrough('already_inherit');
     }
 
+    const isReadonlyAuditSubagent =
+      typeName === 'anti-ricettoni' ||
+      typeName === 'telemetry-chart-critic' ||
+      FAST_READONLY_AUDIT_ROLE_RX.test(String(toolArgs.Role || ''));
+    const userForcedHigh = FORCE_HIGH_PATTERNS.some((rx) => rx.test(lastUserInput));
+
     // Rule 2: Orchestrator Dynamic LUT Dispatch
     if (isOrchestrator && !lutSnoozed) {
       let tier = 'MEDIUM';
       let archetypeId = 'R4_SINGLE_MODULE_DEV';
 
-      if (FORCE_HIGH_PATTERNS.some((rx) => rx.test(lastUserInput))) {
+      if (userForcedHigh) {
         tier = 'HIGH';
         archetypeId = 'R6_DEEP_ARCH_TRADEOFF';
       } else if (FORCE_LOW_PATTERNS.some((rx) => rx.test(lastUserInput))) {
         tier = 'LOW';
         archetypeId = 'R2_QUICK_LOOKUP_MICROEDIT';
+      } else if (isReadonlyAuditSubagent) {
+        tier = 'MEDIUM';
+        archetypeId = 'R3_CODE_INSPECTION';
       } else if (typeName === 'browser') {
         tier = 'MEDIUM';
         archetypeId = 'R4_SINGLE_MODULE_DEV';
-      } else if (
-        typeName === 'anti-ricettoni' ||
-        typeName === 'telemetry-chart-critic' ||
-        typeName === 'mapek-analyst'
-      ) {
+      } else if (typeName === 'mapek-analyst') {
         tier = 'HIGH';
         archetypeId = 'R6_DEEP_ARCH_TRADEOFF';
       } else {
@@ -3157,6 +3165,31 @@ export function resolvePreToolSubagentRouting(input = {}, options = {}) {
         };
       }
       return passthrough('already_aligned', { archetypeId, tier });
+    }
+
+    // Rule 2B: Fast Read-Only Audit Subagent Dispatch on Static Gemini Parents
+    if (
+      !isOrchestrator &&
+      !lutSnoozed &&
+      isReadonlyAuditSubagent &&
+      effectiveCurrent === 'inherit' &&
+      !userForcedHigh &&
+      activeProvider === 'gemini'
+    ) {
+      const targetModel = resolveSafeSubagentModel('MEDIUM', reg, {
+        activeUiModel,
+        nowMs
+      });
+      if (targetModel && targetModel !== 'inherit') {
+        return {
+          action: 'OVERWRITE',
+          overwrite: { [outKey]: targetModel },
+          targetModel,
+          archetypeId: 'R3_CODE_INSPECTION',
+          tier: 'MEDIUM',
+          reason: 'fast_readonly_audit_subagent_dispatch'
+        };
+      }
     }
 
     // Rule 3: Static Gemini Parent Partial-Quota Guard

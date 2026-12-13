@@ -3632,6 +3632,19 @@ describe('Adaptive Model & Effort Router Engine', () => {
             args: { TypeName: 'research', Role: 'Blind Diff Critic', Model: 'inherit', Prompt: 'Esegui audit architetturale multi-file sui contratti pubblici' }
           }
         }),
+        { decision: 'allow', overwrite: { Model: 'flash' } }
+      );
+
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-orch-pe',
+          modelName: 'gemini-4-hydrogen-high',
+          transcriptPath: orchTranscriptPath,
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Architecture Analyst', Model: 'inherit', Prompt: 'Esegui audit architetturale multi-file sui contratti pubblici' }
+          }
+        }),
         { decision: 'allow', overwrite: { Model: 'pro' } }
       );
 
@@ -3656,6 +3669,57 @@ describe('Adaptive Model & Effort Router Engine', () => {
           toolCall: {
             name: 'invoke_subagent',
             args: { TypeName: 'research', Role: 'Explorer', Model: 'inherit', Prompt: 'Trova i test' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Static non-Orchestrator Gemini parent routes read-only post-edit auditors to flash by default
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-static-gem',
+          modelName: 'Gemini 4 Neon (High)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Blind Diff Critic', Model: 'inherit', Prompt: 'Audit diff' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'flash' } }
+      );
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-static-gem',
+          modelName: 'Gemini 4 Neon (High)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'anti-ricettoni', Role: 'Post-Edit First-Principles Auditor', Model: 'inherit', Prompt: 'POST-EDIT' }
+          }
+        }),
+        { decision: 'allow', overwrite: { Model: 'flash' } }
+      );
+
+      // Static Gemini parent preserves inherit if user explicitly forces HIGH
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-static-gem',
+          modelName: 'Gemini 4 Neon (High)',
+          lastUserInput: 'analisi profonda --deep',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'anti-ricettoni', Role: 'Post-Edit First-Principles Auditor', Model: 'inherit', Prompt: 'POST-EDIT' }
+          }
+        }),
+        { decision: 'allow' }
+      );
+
+      // Claude parent keeps inherit even for read-only audit subagents
+      assert.deepEqual(
+        runPreTool({
+          conversationId: 'conv-claude-audit',
+          modelName: 'Claude Opus 5.5 (High)',
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'research', Role: 'Blind Diff Critic', Model: 'inherit', Prompt: 'Audit diff' }
           }
         }),
         { decision: 'allow' }

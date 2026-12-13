@@ -497,4 +497,47 @@ describe('Anti-Ricettoni First-Principles Engine & PreInvocation Hook', () => {
     assert.equal(vSecondInFlight.verdict, 'BLOCK');
     assert.equal(vSecondInFlight.pending, true);
   });
+
+  it('classifies UI/views/components under boundary_io_and_config before strict domain keywords unless explicitly overridden', () => {
+    assert.equal(
+      classifyAntiRicettoniLayer('ui/views/forecast/forecastSpotChromeAndMedia.js'),
+      'boundary_io_and_config'
+    );
+    assert.equal(
+      classifyAntiRicettoniLayer('ui/views/forecast/atmo4dWindTurbulenceRenderer.js'),
+      'boundary_io_and_config'
+    );
+    assert.equal(
+      classifyAntiRicettoniLayer('src/components/physics/ChartPanel.jsx'),
+      'boundary_io_and_config'
+    );
+
+    assert.equal(
+      classifyAntiRicettoniLayer('core/forecast/scoringEngine.mjs'),
+      'strict_first_principles'
+    );
+    assert.equal(
+      classifyAntiRicettoniLayer('src/physics/aeroSolver.mjs'),
+      'strict_first_principles'
+    );
+
+    const tempRepo = mkdtempSync(join(tmpdir(), 'ar-layer-prio-'));
+    try {
+      mkdirSync(join(tempRepo, '.agents'), { recursive: true });
+      writeFileSync(
+        join(tempRepo, '.agents', 'anti-ricettoni.json'),
+        JSON.stringify({
+          strictFirstPrinciplesGlobs: ['ui/views/forecast/special.js']
+        }),
+        'utf-8'
+      );
+      const cfg = loadWorkspaceAntiRicettoniConfig(tempRepo);
+      assert.equal(
+        classifyAntiRicettoniLayer('ui/views/forecast/special.js', cfg),
+        'strict_first_principles'
+      );
+    } finally {
+      rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
 });

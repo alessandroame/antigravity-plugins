@@ -337,8 +337,8 @@ export function classifyAntiRicettoniLayer(filePath, config) {
   if (config?.boundaryMatchers?.some((rx) => rx.test(norm))) return 'boundary_io_and_config';
 
   if (DEFAULT_ACTUATOR_SAFETY_RX.test(norm)) return 'actuator_safety_and_filtering';
-  if (DEFAULT_STRICT_FIRST_PRINCIPLES_RX.test(norm)) return 'strict_first_principles';
   if (DEFAULT_BOUNDARY_IO_RX.test(norm)) return 'boundary_io_and_config';
+  if (DEFAULT_STRICT_FIRST_PRINCIPLES_RX.test(norm)) return 'strict_first_principles';
   return 'general_code';
 }
 

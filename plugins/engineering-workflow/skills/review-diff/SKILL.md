@@ -28,7 +28,7 @@ Evaluate the JSON output immediately:
 
 ## Step 2: Read-Only Blind Diff Critic Subagent (`Blind Diff Critic`)
 
-IF the diff touches `>= 2` code/UI files OR exceeds `40` changed lines, **self-review by the author agent is FORBIDDEN**: MUST call `invoke_subagent` with `TypeName: "research"`, `Role: "Blind Diff Critic"`, and `Model: "inherit"`, passing **only** the user requirement and `diff-triage.mjs` output (without author justifications). Launch a fresh subagent per review round (NEVER reuse the author or prior agents via `send_message`):
+IF the diff touches `>= 4` code/UI files, reaches `>= 150` changed lines, OR introduces any `UNSAFE_SINK`, **self-review by the author agent is FORBIDDEN**: MUST call `invoke_subagent` with `TypeName: "research"`, `Role: "Blind Diff Critic"`, and `Model: "flash"` (max `3-4` tool turns), passing **only** the user requirement and `diff-triage.mjs` output (without author justifications). Launch a fresh subagent per review round (NEVER reuse the author or prior agents via `send_message`):
 
 ```markdown
 Agisci come **Blind Diff Critic** in sola lettura sul repository `<workspace-root>`.

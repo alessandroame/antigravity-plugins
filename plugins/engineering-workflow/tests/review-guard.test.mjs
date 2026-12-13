@@ -825,7 +825,7 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       git(['add', 'ui/widget.html', 'ui/widget.css']);
       git(['commit', '-m', 'chore: init ui']);
 
-      const bigHtml = Array.from({ length: 85 }, (_, i) => `<div class="row-${i}">Row ${i}</div>`).join('\n') + '\n';
+      const bigHtml = Array.from({ length: 155 }, (_, i) => `<div class="row-${i}">Row ${i}</div>`).join('\n') + '\n';
       writeFileSync(htmlFile, bigHtml, 'utf-8');
       writeFileSync(cssFile, '.box { display: grid; gap: 8px; }\n', 'utf-8');
 
@@ -1127,7 +1127,7 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       git(['add', 'physics/aero.mjs']);
       git(['commit', '-m', 'chore: init physics']);
 
-      const updated = Array.from({ length: 85 }, (_, i) => `export const c${i} = (x) => x + 0.37 * ${i + 1};`).join('\n') + '\n';
+      const updated = Array.from({ length: 155 }, (_, i) => `export const c${i} = (x) => x + 0.37 * ${i + 1};`).join('\n') + '\n';
       writeFileSync(physFile, updated, 'utf-8');
 
       const uuidAr = '44444444-4444-4444-8444-444444444444';
@@ -1289,7 +1289,7 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       git(['add', 'src/engine.mjs']);
       git(['commit', '-m', 'chore: init']);
 
-      const bigBody = Array.from({ length: 85 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
+      const bigBody = Array.from({ length: 155 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
       writeFileSync(targetFile, bigBody, 'utf-8');
 
       const uuidEarlyAuditor = '88888888-8888-4888-8888-888888888888';
@@ -1349,7 +1349,7 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       git(['add', 'src/engine.mjs']);
       git(['commit', '-m', 'chore: init']);
 
-      const bigBody = Array.from({ length: 85 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
+      const bigBody = Array.from({ length: 155 }, (_, i) => `export const f${i} = (x) => x + ${i};`).join('\n') + '\n';
       writeFileSync(targetFile, bigBody, 'utf-8');
 
       const transcriptFile = join(tempRoot, 'transcript.jsonl');
@@ -1579,7 +1579,7 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
       writeFileSync(appFile, 'export const a = 1;\n', 'utf-8');
       git(['add', 'src/engine.mjs']);
       git(['commit', '-m', 'chore: init']);
-      writeFileSync(appFile, Array.from({ length: 85 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n', 'utf-8');
+      writeFileSync(appFile, Array.from({ length: 155 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n', 'utf-8');
 
       const transcriptFile = join(tempRoot, 'transcript.jsonl');
       const runHookSteps = (steps) => {
@@ -1613,5 +1613,105 @@ describe('Review Guard, Test Integrity & Delivery Gate Engine', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('requires >= 4 files or >= 150 changed lines (or UNSAFE_SINK) for independent blind audit', () => {
+    const threeFiles100Lines = [
+      'diff --git a/src/a.mjs b/src/a.mjs',
+      '--- a/src/a.mjs',
+      '+++ b/src/a.mjs',
+      '@@ -1,1 +1,34 @@',
+      ...Array.from({ length: 34 }, (_, i) => `+export const a${i} = ${i};`),
+      'diff --git a/src/b.mjs b/src/b.mjs',
+      '--- a/src/b.mjs',
+      '+++ b/src/b.mjs',
+      '@@ -1,1 +1,33 @@',
+      ...Array.from({ length: 33 }, (_, i) => `+export const b${i} = ${i};`),
+      'diff --git a/src/c.mjs b/src/c.mjs',
+      '--- a/src/c.mjs',
+      '+++ b/src/c.mjs',
+      '@@ -1,1 +1,33 @@',
+      ...Array.from({ length: 33 }, (_, i) => `+export const c${i} = ${i};`)
+    ].join('\n');
+    const need3 = evaluateIndependentAuditNeed(analyzeGitDiffForReview(threeFiles100Lines), {
+      userPromptText: 'Aggiorna tre moduli'
+    });
+    assert.equal(need3.prodAndUiFiles.length, 3);
+    assert.equal(need3.prodAndUiChangedLines, 100);
+    assert.equal(need3.requiresIndependentAudit, false);
+
+    const fourFilesSmall = [
+      'diff --git a/src/a.mjs b/src/a.mjs',
+      '--- a/src/a.mjs',
+      '+++ b/src/a.mjs',
+      '@@ -1,1 +1,2 @@',
+      '+export const a = 1;',
+      'diff --git a/src/b.mjs b/src/b.mjs',
+      '--- a/src/b.mjs',
+      '+++ b/src/b.mjs',
+      '@@ -1,1 +1,2 @@',
+      '+export const b = 2;',
+      'diff --git a/src/c.mjs b/src/c.mjs',
+      '--- a/src/c.mjs',
+      '+++ b/src/c.mjs',
+      '@@ -1,1 +1,2 @@',
+      '+export const c = 3;',
+      'diff --git a/src/d.mjs b/src/d.mjs',
+      '--- a/src/d.mjs',
+      '+++ b/src/d.mjs',
+      '@@ -1,1 +1,2 @@',
+      '+export const d = 4;'
+    ].join('\n');
+    assert.equal(
+      evaluateIndependentAuditNeed(analyzeGitDiffForReview(fourFilesSmall), {
+        userPromptText: 'Aggiorna quattro moduli'
+      }).requiresIndependentAudit,
+      true
+    );
+
+    const oneFile150Lines = [
+      'diff --git a/src/big.mjs b/src/big.mjs',
+      '--- a/src/big.mjs',
+      '+++ b/src/big.mjs',
+      '@@ -1,1 +1,150 @@',
+      ...Array.from({ length: 150 }, (_, i) => `+export const x${i} = ${i};`)
+    ].join('\n');
+    assert.equal(
+      evaluateIndependentAuditNeed(analyzeGitDiffForReview(oneFile150Lines), {
+        userPromptText: 'Aggiungi modulo ampio'
+      }).requiresIndependentAudit,
+      true
+    );
+  });
+
+  it('accepts passing custom CDP scripts emitting geometry telemetry for Stage 1 UI verification, while rejecting non-telemetry or failing runs', () => {
+    const baseUiSteps = [
+      { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Aggiungi link' },
+      { step_index: 2, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: 'ui/views/spot.js' } }] },
+      { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'OK' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] },
+      { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.' }
+    ];
+
+    const passingCustomProbe = verifyTranscriptDeliveryGate([
+      ...baseUiSteps,
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node scratch/verify-links-cdp.mjs' } }] },
+      { step_index: 7, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n{"viewport":"360x800","violations":0,"overflowX":0}' }
+    ]);
+    assert.equal(passingCustomProbe.ok, true);
+
+    const noTelemetryProbe = verifyTranscriptDeliveryGate([
+      ...baseUiSteps,
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node scratch/verify-links-cdp.mjs' } }] },
+      { step_index: 7, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\ndone' }
+    ]);
+    assert.equal(noTelemetryProbe.ok, false);
+
+    const failedTelemetryProbe = verifyTranscriptDeliveryGate([
+      ...baseUiSteps,
+      { step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node scratch/verify-links-cdp.mjs' } }] },
+      { step_index: 7, type: 'GENERIC', status: 'ERROR', content: 'Command exited with code 1.\n{"viewport":"360x800","violations":2}' }
+    ]);
+    assert.equal(failedTelemetryProbe.ok, false);
   });
 });

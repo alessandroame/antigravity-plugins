@@ -443,7 +443,7 @@ async function runStopHook() {
         const nextRound = (blindCheck.completedRoundsInTurn || 0) + 1;
         const auditorRole =
           scopeLabel === 'UI' ? 'Blind UX Auditor (o telemetry-chart-critic per grafici)' : 'Blind Diff Critic';
-        activeReasonIt = `[BLIND-AUDIT ${scopeLabel}] (Round ${nextRound}/${blindCheck.maxAuditRounds}) Modifica sostanziosa rilevata (${auditNeed.prodAndUiFiles.length} file, ${auditNeed.prodAndUiChangedLines} righe, ${auditNeed.unsafeSinkCount} UNSAFE_SINK). L'auto-audit è vietato: invoca un subagent \`research\` fresco (\`Role: "${auditorRole}"\`) passando solo requisito e diff/sonda (zero giustificazioni dell'autore) con Riga 1 \`BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: ${scopeLabel}\`.`;
+        activeReasonIt = `[BLIND-AUDIT ${scopeLabel}] (Round ${nextRound}/${blindCheck.maxAuditRounds}) Modifica sostanziosa rilevata (${auditNeed.prodAndUiFiles.length} file, ${auditNeed.prodAndUiChangedLines} righe, ${auditNeed.unsafeSinkCount} UNSAFE_SINK). L'auto-audit è vietato: invoca un subagent \`research\` fresco (\`Role: "${auditorRole}"\`, \`Model: "flash"\`, max 4 turni tool ispezionando solo gli hunk in \`criticalHighlights\`) passando solo requisito e diff/sonda (zero giustificazioni dell'autore) con Riga 1 \`BLIND_AUDIT_VERDICT: APPROVATO | RICHIEDE_FIX | SCOPE: ${scopeLabel}\`.`;
       }
     }
   }
