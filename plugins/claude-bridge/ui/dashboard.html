@@ -42,23 +42,26 @@
     html, body {
       margin: 0;
       padding: 0;
-      min-height: 100dvh;
+      height: 100dvh;
+      max-height: 100dvh;
       background: var(--bg);
       color: var(--text);
       font-family: var(--font);
       font-size: 15px;
       line-height: 1.45;
-      overflow-x: hidden;
+      overflow: hidden;
     }
 
     .app {
       display: flex;
       flex-direction: column;
-      min-height: 100dvh;
+      height: 100dvh;
+      max-height: 100dvh;
       max-width: 1360px;
       margin: 0 auto;
-      padding: 12px 14px 14px;
-      gap: 10px;
+      padding: 10px 12px 12px;
+      gap: 8px;
+      overflow: hidden;
     }
 
     .topbar {
@@ -234,6 +237,7 @@
       border-radius: var(--radius);
       display: flex;
       flex-direction: column;
+      height: 100%;
       min-height: 0;
       overflow: hidden;
     }
@@ -269,6 +273,54 @@
       flex-direction: column;
       gap: 10px;
       flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+
+    .chat-more-btn, .jump-bottom-btn {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      align-self: center;
+      flex-shrink: 0;
+    }
+
+    .jump-bottom-btn {
+      display: none;
+      margin: 0 14px 8px;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .jump-bottom-btn.visible { display: inline-flex; align-items: center; justify-content: center; }
+
+    .expand-link {
+      background: none;
+      border: none;
+      padding: 10px 6px;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      color: var(--accent);
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      align-self: flex-start;
+    }
+
+    .wake-warn {
+      font-size: 12px;
+      color: var(--warn);
+      font-weight: 600;
     }
 
     .chat-bubble {
@@ -609,8 +661,30 @@
       padding: 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
       font-size: 13px;
+    }
+
+    .finding-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .finding-body {
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .finding-fix {
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
     .qr-frame {
@@ -637,6 +711,17 @@
 
     .qr-actions .action-btn { flex: 1; }
 
+    @media (max-width: 959px) {
+      .app { padding: 8px 10px 10px; gap: 6px; }
+      .topbar { padding: 8px 10px; }
+      .panel-header { padding: 8px 12px; }
+      .chat-list { padding: 10px 12px; gap: 8px; }
+      .chat-composer { padding: 8px 10px; gap: 6px; }
+      .chat-input { min-height: 44px; padding: 8px 10px; }
+      .composer-status { min-height: 0; }
+      .composer-status:empty { display: none; }
+    }
+
     @media (min-width: 960px) {
       .mobile-tabs { display: none; }
       .panel-hidden-mobile { display: flex; }
@@ -644,7 +729,7 @@
         grid-template-columns: 1.2fr 1fr;
         align-items: stretch;
       }
-      .panel { max-height: calc(100dvh - 108px); }
+      .panel { max-height: calc(100dvh - 88px); }
     }
   </style>
 </head>
@@ -688,6 +773,7 @@
         <div class="chat-list" id="chatList">
           <div class="empty">Nessun messaggio ancora. Scrivi qui sotto cosa vuoi chiedere o far controllare.</div>
         </div>
+        <button type="button" class="jump-bottom-btn" id="jumpBottomBtn">Vai agli ultimi</button>
         <form class="chat-composer" id="chatForm">
           <div class="project-row" id="projectRow">
             <span>Progetto:</span>
@@ -787,7 +873,10 @@
         csrfToken: '',
         sendingChat: false,
         eventSource: null,
-        lastSharedUrl: ''
+        lastSharedUrl: '',
+        chatLimit: 8,
+        expandedBubbles: new Set(),
+        initialScrollDone: false
       };
 
       const el = (id) => document.getElementById(id);
@@ -862,8 +951,35 @@
         el('activitySummary').textContent = `${activeCount} in corso · ${counts.completed || 0} completate`;
       }
 
+      function renderCollapsibleText(container, fullText, bubbleKey) {
+        const text = String(fullText || '');
+        const lines = text.split('\n');
+        const needsClamp = text.length > 260 || lines.length > 4;
+        const expanded = state.expandedBubbles.has(bubbleKey);
+        const shown = !needsClamp || expanded
+          ? text
+          : `${lines.slice(0, 4).join('\n').slice(0, 260).trimEnd()}…`;
+        container.appendChild(createEl('div', 'chat-text', shown));
+        if (needsClamp) {
+          const toggle = createEl('button', 'expand-link', expanded ? 'Riduci' : 'Mostra tutto');
+          toggle.type = 'button';
+          toggle.addEventListener('click', () => {
+            if (state.expandedBubbles.has(bubbleKey)) state.expandedBubbles.delete(bubbleKey);
+            else state.expandedBubbles.add(bubbleKey);
+            if (state.snapshot) renderChat(state.snapshot);
+          });
+          container.appendChild(toggle);
+        }
+      }
+
+      function isNearBottom(listEl) {
+        return listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight <= 80;
+      }
+
       function renderChat(snap) {
         const list = el('chatList');
+        const wasNearBottom = !state.initialScrollDone || isNearBottom(list);
+        const prevScrollTop = list.scrollTop;
         const thread = Array.isArray(snap.chatThread) ? snap.chatThread : [];
         el('chatCount').textContent = thread.length === 1 ? '1 scambio' : `${thread.length} scambi`;
 
@@ -904,13 +1020,33 @@
           el('chatStatus').className = 'composer-status';
         }
 
+        // Index latest wakeup failure per taskId from events
+        const wakeupFailedSet = new Set();
+        const events = Array.isArray(snap.events) ? snap.events : [];
+        for (const ev of events) {
+          if (ev.taskId && ev.kind === 'WAKEUP_FAILED') wakeupFailedSet.add(ev.taskId);
+        }
+
         clearNode(list);
         if (thread.length === 0) {
           list.appendChild(createEl('div', 'empty', 'Nessun messaggio ancora. Scrivi qui sotto cosa vuoi chiedere o far controllare.'));
+          el('jumpBottomBtn').classList.remove('visible');
           return;
         }
 
-        for (const item of thread) {
+        const hiddenCount = Math.max(0, thread.length - state.chatLimit);
+        if (hiddenCount > 0) {
+          const moreBtn = createEl('button', 'chat-more-btn', `Mostra precedenti (${hiddenCount})`);
+          moreBtn.type = 'button';
+          moreBtn.addEventListener('click', () => {
+            state.chatLimit += 10;
+            if (state.snapshot) renderChat(state.snapshot);
+          });
+          list.appendChild(moreBtn);
+        }
+
+        const visibleThread = thread.slice(-state.chatLimit);
+        for (const item of visibleThread) {
           const isHuman = item.origin === 'human-web';
           const reqBubble = createEl('article', `chat-bubble${isHuman ? ' user' : ''}`);
           const reqHead = createEl('div', 'chat-head');
@@ -920,11 +1056,18 @@
           reqHead.appendChild(createEl('strong', '', who));
           reqHead.appendChild(createEl('span', '', formatTime(item.createdAtMs)));
           reqBubble.appendChild(reqHead);
-          reqBubble.appendChild(createEl('div', 'chat-text', item.goal));
+          renderCollapsibleText(reqBubble, item.goal, `req:${item.taskId}`);
+
+          if (item.status === 'QUEUED' && wakeupFailedSet.has(item.taskId)) {
+            reqBubble.appendChild(createEl('div', 'wake-warn', 'Risveglio non riuscito: apri Antigravity sul PC e riprova.'));
+          }
 
           const reqFoot = createEl('div', 'chat-foot');
           if (!item.summary) {
-            reqFoot.appendChild(createEl('span', `badge ${statusTone(item)}`, statusLabel(item)));
+            const liveLabel = item.status === 'IN_PROGRESS'
+              ? `${agentLabel(item.targetPeer)} ci sta lavorando...`
+              : statusLabel(item);
+            reqFoot.appendChild(createEl('span', `badge ${statusTone(item)}`, liveLabel));
           } else {
             reqFoot.appendChild(createEl('span', '', ''));
           }
@@ -942,7 +1085,7 @@
             repHead.appendChild(createEl('strong', '', agentLabel(item.targetPeer)));
             repHead.appendChild(createEl('span', `badge ${tone}`, statusLabel(item)));
             repBubble.appendChild(repHead);
-            repBubble.appendChild(createEl('div', 'chat-text', item.summary || statusLabel(item)));
+            renderCollapsibleText(repBubble, item.summary || statusLabel(item), `rep:${item.taskId}`);
             if (item.findingsCount > 0) {
               const moreBtn = createEl('button', 'detail-link', `Leggi ${item.findingsCount} osservazioni`);
               moreBtn.type = 'button';
@@ -952,7 +1095,15 @@
             list.appendChild(repBubble);
           }
         }
-        list.scrollTop = list.scrollHeight;
+
+        if (wasNearBottom) {
+          list.scrollTop = list.scrollHeight;
+          state.initialScrollDone = true;
+          el('jumpBottomBtn').classList.remove('visible');
+        } else {
+          list.scrollTop = prevScrollTop;
+          el('jumpBottomBtn').classList.add('visible');
+        }
       }
 
       function matchesFilter(task) {
@@ -1056,11 +1207,81 @@
           }
 
           if (Array.isArray(detail.findings) && detail.findings.length > 0) {
-            body.appendChild(createEl('div', 'section-label', `Osservazioni (${detail.findings.length})`));
-            for (const f of detail.findings) {
+            const severityMeta = (raw) => {
+              const s = String(raw || '').trim().toLowerCase();
+              if (s === 'p0' || s === 'critical' || s === 'blocker' || s === 'error') {
+                return { rank: 0, label: 'Critico', tone: 'danger' };
+              }
+              if (s === 'p1' || s === 'high' || s === 'major' || s === 'warn' || s === 'warning') {
+                return { rank: 1, label: 'Importante', tone: 'warn' };
+              }
+              if (s === 'p2' || s === 'p3' || s === 'medium' || s === 'low' || s === 'info' || s === 'minor') {
+                return { rank: 2, label: 'Suggerimento', tone: '' };
+              }
+              return { rank: 3, label: '', tone: '' };
+            };
+
+            const normalized = detail.findings.map((item) => {
+              if (typeof item === 'string') {
+                return { meta: severityMeta(''), heading: 'Osservazione', body: item, fix: '', extras: [] };
+              }
+              const obj = item && typeof item === 'object' ? item : {};
+              const meta = severityMeta(obj.severity || obj.priority || obj.level);
+              const heading =
+                obj.title ||
+                [obj.area, obj.file].filter(Boolean).join(' · ') ||
+                obj.topic ||
+                obj.category ||
+                'Osservazione';
+              const bodyKey = ['detail', 'issue', 'problem', 'risk', 'finding', 'description', 'message', 'note', 'text', 'reason', 'summary']
+                .find((k) => typeof obj[k] === 'string' && obj[k].trim());
+              const fixKey = ['fix', 'recommendation', 'suggestion', 'action', 'mitigation', 'resolution', 'solution']
+                .find((k) => typeof obj[k] === 'string' && obj[k].trim());
+              const used = new Set(['title', 'area', 'file', 'topic', 'category', 'severity', 'priority', 'level', 'id', bodyKey, fixKey].filter(Boolean));
+              const extras = [];
+              for (const [k, v] of Object.entries(obj)) {
+                if (used.has(k) || v === null || v === undefined) continue;
+                const str = typeof v === 'string' ? v.trim() : (typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
+                if (str) extras.push(`${k}: ${str}`);
+              }
+              return {
+                meta,
+                heading,
+                body: bodyKey ? obj[bodyKey].trim() : '',
+                fix: fixKey ? obj[fixKey].trim() : '',
+                extras
+              };
+            }).sort((a, b) => a.meta.rank - b.meta.rank);
+
+            const critCount = normalized.filter((x) => x.meta.rank === 0).length;
+            const impCount = normalized.filter((x) => x.meta.rank === 1).length;
+            const summaryParts = [];
+            if (critCount > 0) summaryParts.push(`${critCount} ${critCount === 1 ? 'critico' : 'critici'}`);
+            if (impCount > 0) summaryParts.push(`${impCount} ${impCount === 1 ? 'importante' : 'importanti'}`);
+            const sectionTitle = summaryParts.length > 0
+              ? `Punti rilevati (${normalized.length} · ${summaryParts.join(', ')})`
+              : `Punti rilevati (${normalized.length})`;
+
+            body.appendChild(createEl('div', 'section-label', sectionTitle));
+            for (const item of normalized) {
               const card = createEl('div', 'finding-card');
-              card.appendChild(createEl('strong', '', f.title || 'Nota'));
-              card.appendChild(createEl('div', '', f.detail || ''));
+              const head = createEl('div', 'finding-head');
+              head.appendChild(createEl('strong', '', item.heading));
+              if (item.meta.label) {
+                head.appendChild(createEl('span', `badge ${item.meta.tone}`.trim(), item.meta.label));
+              }
+              card.appendChild(head);
+              if (item.body) {
+                card.appendChild(createEl('div', 'finding-body', item.body));
+              }
+              if (item.fix) {
+                card.appendChild(createEl('div', 'finding-fix', `Come risolvere: ${item.fix}`));
+              }
+              if (!item.body && !item.fix && item.extras.length > 0) {
+                card.appendChild(createEl('div', 'finding-body', item.extras.join('\n')));
+              } else if (item.extras.length > 0) {
+                card.appendChild(createEl('div', 'finding-fix', item.extras.join(' · ')));
+              }
               body.appendChild(card);
             }
           }
@@ -1314,18 +1535,30 @@
         statusEl.className = 'composer-status';
 
         try {
-          const res = await fetch('/api/dashboard/chat', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Dashboard-CSRF': state.csrfToken
-            },
-            credentials: 'same-origin',
-            body: JSON.stringify({ workspaceRoot, goal })
-          });
+          const postChat = () =>
+            fetch('/api/dashboard/chat', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Dashboard-CSRF': state.csrfToken
+              },
+              credentials: 'same-origin',
+              body: JSON.stringify({ workspaceRoot, goal })
+            });
+          let res = await postChat();
+          if (res.status === 403) {
+            const sr = await fetch('/api/dashboard/session', { credentials: 'same-origin' });
+            if (sr.ok) {
+              const sd = await sr.json().catch(() => ({}));
+              if (sd && sd.csrfToken && sd.csrfToken !== state.csrfToken) {
+                state.csrfToken = sd.csrfToken;
+                res = await postChat();
+              }
+            }
+          }
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            statusEl.textContent = LABELS.httpErrors[res.status] || 'Impossibile inviare il messaggio al momento.';
+            statusEl.textContent = data.userMessage || LABELS.httpErrors[res.status] || 'Impossibile inviare il messaggio al momento.';
             statusEl.className = 'composer-status err';
             return;
           }
@@ -1364,6 +1597,15 @@
           closeDetail();
           closeQrModal();
         }
+      });
+
+      el('chatList').addEventListener('scroll', () => {
+        el('jumpBottomBtn').classList.toggle('visible', !isNearBottom(el('chatList')));
+      });
+      el('jumpBottomBtn').addEventListener('click', () => {
+        const list = el('chatList');
+        list.scrollTop = list.scrollHeight;
+        el('jumpBottomBtn').classList.remove('visible');
       });
 
       el('reconnectBtn').addEventListener('click', () => bootstrap().catch(() => {}));

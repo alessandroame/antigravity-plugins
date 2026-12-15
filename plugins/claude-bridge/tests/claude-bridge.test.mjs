@@ -26,7 +26,8 @@ import {
 import { startBridgeDaemon } from '../scripts/bridge-daemon.mjs';
 import {
   detectClaudeDesktopConfigPaths,
-  mergeClaudeDesktopConfig
+  mergeClaudeDesktopConfig,
+  syncLsLeaseFromEnvIfAvailable
 } from '../scripts/claude-bridge.mjs';
 import { isRetryableConnectError } from '../scripts/mcp-stdio-proxy.mjs';
 
@@ -1945,6 +1946,97 @@ describe('claude-bridge stability: proxy session recovery, persistent LAN, idle 
       assert.ok(!call.args.includes('--dangerously-skip-permissions'));
       assert.equal(call.cfgExistsAtSpawn, true);
       assert.equal(existsSync(call.cfgPath), false, 'temporary mcp-config file must be deleted after exit');
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it('persists dashboard sessions via sha256(sid) across restarts with IP-pin, expiry, revocation, and no-op lease sync', async () => {
+    const stateDir = makeTempDir('cb-sess-persist-');
+
+    const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const prevTok = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    const prevProj = process.env.ANTIGRAVITY_PROJECT_ID;
+    try {
+      process.env.ANTIGRAVITY_LS_ADDRESS = 'localhost:55123';
+      process.env.ANTIGRAVITY_CSRF_TOKEN = 'csrf-unit-test-token';
+      process.env.ANTIGRAVITY_PROJECT_ID = 'proj-1';
+      const first = await syncLsLeaseFromEnvIfAvailable(stateDir);
+      assert.equal(first.synced, true);
+      assert.notEqual(first.unchanged, true);
+      const second = await syncLsLeaseFromEnvIfAvailable(stateDir);
+      assert.equal(second.synced, true);
+      assert.equal(second.unchanged, true);
+    } finally {
+      if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS; else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+      if (prevTok === undefined) delete process.env.ANTIGRAVITY_CSRF_TOKEN; else process.env.ANTIGRAVITY_CSRF_TOKEN = prevTok;
+      if (prevProj === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID; else process.env.ANTIGRAVITY_PROJECT_ID = prevProj;
+    }
+
+    let daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    let cookie;
+    let firstCsrf;
+    try {
+      const login = await rawHttp(daemon.port, {
+        method: 'POST',
+        path: '/api/dashboard/auth',
+        headers: {
+          Host: `127.0.0.1:${daemon.port}`,
+          Origin: `http://127.0.0.1:${daemon.port}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ token: daemon.dashboardToken })
+      });
+      assert.equal(login.status, 200);
+      cookie = login.headers['set-cookie'][0].split(';')[0];
+      firstCsrf = JSON.parse(login.text).csrfToken;
+      const rawSid = cookie.split('=')[1];
+      const rows = daemon.store.db.prepare('SELECT sid_hash FROM dashboard_sessions').all();
+      assert.equal(rows.length, 1);
+      assert.notEqual(rows[0].sid_hash, rawSid);
+      assert.equal(rows[0].sid_hash.length, 64);
+    } finally {
+      await daemon.close();
+    }
+
+    daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    try {
+      const sessRes = await rawHttp(daemon.port, {
+        path: '/api/dashboard/session',
+        headers: { Host: `127.0.0.1:${daemon.port}`, Cookie: cookie }
+      });
+      assert.equal(sessRes.status, 200);
+      const sessData = JSON.parse(sessRes.text);
+      assert.equal(sessData.authenticated, true);
+      assert.ok(sessData.csrfToken && sessData.csrfToken !== firstCsrf);
+
+      const lanOn = await rawHttp(daemon.port, {
+        method: 'POST',
+        path: '/admin/dashboard-lan',
+        headers: { Host: `127.0.0.1:${daemon.port}`, Authorization: `Bearer ${daemon.tokens.antigravity}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, port: 0 })
+      });
+      const lanPort = JSON.parse(lanOn.text).port;
+      const revokeOnLan = await rawHttp(lanPort, {
+        method: 'POST',
+        path: '/admin/revoke-dashboard-sessions',
+        headers: { Host: `127.0.0.1:${lanPort}`, Authorization: `Bearer ${daemon.tokens.antigravity}` }
+      });
+      assert.equal(revokeOnLan.status, 404);
+
+      const revokeRes = await rawHttp(daemon.port, {
+        method: 'POST',
+        path: '/admin/revoke-dashboard-sessions',
+        headers: { Host: `127.0.0.1:${daemon.port}`, Authorization: `Bearer ${daemon.tokens.antigravity}` }
+      });
+      assert.equal(revokeRes.status, 200);
+      assert.ok(JSON.parse(revokeRes.text).revokedCount >= 1);
+
+      const afterRevoke = await rawHttp(daemon.port, {
+        path: '/api/dashboard/session',
+        headers: { Host: `127.0.0.1:${daemon.port}`, Cookie: cookie }
+      });
+      assert.equal(afterRevoke.status, 401);
     } finally {
       await daemon.close();
     }

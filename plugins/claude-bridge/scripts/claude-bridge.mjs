@@ -250,13 +250,29 @@ export async function syncLsLeaseFromEnvIfAvailable(stateDir) {
   }
 
   mkdirSync(stateDir, { recursive: true });
+  const projectId = (process.env.ANTIGRAVITY_PROJECT_ID || '').trim() || null;
+  const leasePath = join(stateDir, 'ls-lease.json');
+  if (existsSync(leasePath)) {
+    try {
+      const existing = JSON.parse(readFileSync(leasePath, 'utf-8'));
+      if (
+        existing?.lsAddress === validAddr &&
+        existing?.csrfToken === csrfToken &&
+        (existing?.projectId || null) === projectId
+      ) {
+        return { synced: true, unchanged: true, lsAddress: validAddr, pushedToDaemon: false };
+      }
+    } catch {
+      // Rewrite malformed lease file
+    }
+  }
+
   const lease = {
     lsAddress: validAddr,
     csrfToken,
-    projectId: (process.env.ANTIGRAVITY_PROJECT_ID || '').trim() || null,
+    projectId,
     updatedAtMs: Date.now()
   };
-  const leasePath = join(stateDir, 'ls-lease.json');
   writeFileSync(leasePath, `${JSON.stringify(lease, null, 2)}\n`, { encoding: 'utf-8', mode: 0o600 });
   try {
     chmodSync(leasePath, 0o600);
@@ -308,6 +324,7 @@ function parseCliArgs(argv) {
     chatOn: false,
     claudeWakeupOn: false,
     claudeWakeupOff: false,
+    revokeSessions: false,
     waitTask: '',
     timeoutSeconds: 180,
     stopDaemon: false,
@@ -336,6 +353,7 @@ function parseCliArgs(argv) {
     else if (arg === '--chat-on') opts.chatOn = true;
     else if (arg === '--claude-wakeup-on') opts.claudeWakeupOn = true;
     else if (arg === '--claude-wakeup-off') opts.claudeWakeupOff = true;
+    else if (arg === '--revoke-sessions') opts.revokeSessions = true;
     else if (arg === '--lan-port' && argv[i + 1]) {
       const p = Number(argv[++i]);
       if (Number.isInteger(p) && p >= 0 && p <= 65535) opts.lanPort = p;
@@ -520,6 +538,29 @@ async function runCli(argv) {
           )
         : `Configurazione Claude Desktop aggiornata: ${targetConfigPath}${backupPath ? ` (backup: ${backupPath})` : ''}${codeTabRegistered ? ' · Scheda Code (--scope user): registrata' : ''}`
     );
+    return;
+  }
+
+  if (opts.revokeSessions) {
+    const daemon = await queryDaemonHealth(stateDir);
+    if (daemon.running && daemon.info?.endpoint) {
+      const agyToken = ensureBridgeToken(stateDir, 'antigravity');
+      const res = await fetch(daemon.info.endpoint.replace(/\/mcp$/, '/admin/revoke-dashboard-sessions'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agyToken}` },
+        signal: AbortSignal.timeout(3000)
+      });
+      const out = await res.json().catch(() => ({ ok: res.ok }));
+      console.log(opts.json ? JSON.stringify(out, null, 2) : `Sessioni dashboard revocate (${out.revokedCount ?? 0}).`);
+      return;
+    }
+    const store = new BridgeStore({ dbPath });
+    try {
+      const revokedCount = store.revokeAllDashboardSessions();
+      console.log(opts.json ? JSON.stringify({ ok: true, revokedCount }) : `Sessioni dashboard revocate su SQLite (${revokedCount}).`);
+    } finally {
+      store.close();
+    }
     return;
   }
 

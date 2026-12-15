@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreInvocation": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/ls-lease-hook.mjs\"",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

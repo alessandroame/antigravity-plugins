@@ -9,6 +9,8 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 
 | Modulo / Funzionalità | Ambito | Stato | Note / Specifica di Riferimento (<= 160 char) |
 | :--- | :---: | :---: | :--- |
+| `claude-bridge`: Risveglio Claude Write Opt-In in Worktree (`--claude-wakeup-write`) | Plugin (`claude-bridge`) | `🔴 Prioritario` | Fase A: modifiche autonome di Claude solo in Git Worktree dedicato, blocco `git push` e review cieca ([roadmap](./.agents/plans/claude-bridge-roadmap.md)). |
+| `claude-bridge`: Controlli No-Terminale, Multi-Worktree & Multi-Progetto | Plugin (`claude-bridge`) | `⚪ Pianificato` | Fasi B–D: gestione guidata wakeup/sessioni, task paralleli su worktree distinti e switch progetto fluido ([roadmap](./.agents/plans/claude-bridge-roadmap.md)). |
 | Laboratorio Metodologico Notturno (`interaction-lab`) | Plugin (`mapek`) | `🔴 Prioritario` | `mapek` v1.2.0: slot `02:30`/`08:30`, replay `<= 6 KB`, SSOT padronanza e `0 B` inline ([piano](./.agents/plans/nightly-interaction-lab.md)). |
 | Verifica Deriva `Piano <-> Diff` (`diff-triage --plan`) | Plugin (`engineering-workflow`) | `⚪ Pianificato` | Fase 1: confronto `0`-token tra percorsi in `.agents/plans/*.md` e `git diff` ([piano](./.agents/plans/sdlc-three-grafts.md)). |
 | Regressione Automatica Trigger Skill (`skill-trigger-eval`) | Plugin (`skill-governance`) | `⚪ Pianificato` | Fase 2: ranking deterministico `BM25` su `SKILL.md` per bloccare skill mute post-refactor ([piano](./.agents/plans/sdlc-three-grafts.md)). |
@@ -20,7 +22,7 @@ Matrice di stato delle funzionalità, dei plugin e dei tool interni dell'ecosist
 
 | Modulo / Funzionalità | Ambito | Stato | Note di Rilascio (<= 160 char) |
 | :--- | :---: | :---: | :--- |
-| `claude-bridge` (v1.0.0) | Plugin | `🟢 Completato` | Broker MCP `node:sqlite`, proxy Claude MSIX, risveglio AGY, MCP App e Dashboard Web v1 read-only + LAN ([README](./plugins/claude-bridge/README.md)). |
+| `claude-bridge` (v1.0.0 + Chat v2, Wakeup & Mobile UX) | Plugin | `🟢 Completato` | Broker MCP, proxy MSIX, Dashboard LAN+QR, Chat v2, wakeup Claude, anti-scroll `100dvh`, sessioni `sha256` ([roadmap](./.agents/plans/claude-bridge-roadmap.md)). |
 | Separazione `Author != Auditor` (`L2a`/`L2b`/`L2c`/`L3`) | Catalogo | `🟢 Completato` | Delega obbligatoria a revisore cieco nelle skill di audit e gate meccanico Stage 2B/2C con correlazione UUID 3-step ([ADR](./WORKLOG.md)). |
 | `ab-bench` (v1.1.0) & `/discovery-loop` | Plugin | `🟢 Completato` | Pure-skill (`0 B` inline), core Pareto headless, 4 oracoli, uscita composita 5-condizioni, template `run_workflow` e pilota reale ([ADR](./WORKLOG.md)). |
 | Snellimento Budget Inline (`48 KB`) & Anti-Mirroring | Catalogo | `🟢 Completato` | Ridotto peso inline del 32,7% (61,8->41,6 KB), tetto L3 48 KB, skill pure ab-bench/code-inspector e blocco self-mirroring ([ADR](./WORKLOG.md)). |

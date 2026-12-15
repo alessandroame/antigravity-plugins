@@ -7,7 +7,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   chmodSync,
@@ -469,6 +469,10 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 const DASHBOARD_COOKIE = 'claude_bridge_dash';
 const DASHBOARD_SESSION_MS = 8 * 60 * 60 * 1000;
 const DASHBOARD_MAX_SESSIONS = 32;
+
+function hashDashboardSid(sid) {
+  return createHash('sha256').update(String(sid || ''), 'utf-8').digest('hex');
+}
 const DASHBOARD_MAX_SSE_CLIENTS = 8;
 const DASHBOARD_SSE_MAX_MS = 30 * 60 * 1000;
 const DASHBOARD_HEARTBEAT_MS = 15 * 1000;
@@ -792,8 +796,8 @@ export async function startBridgeDaemon(options = {}) {
     if (typeof idleTimer.unref === 'function') idleTimer.unref();
   };
 
-  // ---- Web dashboard v1 (read-only) -------------------------------------------------------
-  const dashboardSessions = new Map(); // sid -> expiresAtMs (in-memory: revoked on daemon restart)
+  // ---- Web dashboard v2 (sessions persisted as sha256(sid) in SQLite) ---------------------
+  const dashboardSessions = new Map(); // sid -> { expiresAtMs, remoteAddress, csrfToken } (re-hydrated from SQLite across restarts)
   const dashboardSseMaxMs = Number.isFinite(options.dashboardSseMaxMs)
     ? options.dashboardSseMaxMs
     : DASHBOARD_SSE_MAX_MS;
@@ -845,15 +849,35 @@ export async function startBridgeDaemon(options = {}) {
   const dashboardSessionValid = (req) => {
     const sid = parseCookies(req.headers.cookie)[DASHBOARD_COOKIE];
     if (!sid) return null;
-    const session = dashboardSessions.get(sid);
-    if (!session) return null;
+    const reqRemote = normalizeRemoteAddress(req.socket?.remoteAddress);
+    const sidHash = hashDashboardSid(sid);
+    let session = dashboardSessions.get(sid);
+    if (!session) {
+      const persisted = store.getDashboardSession(sidHash, Date.now());
+      if (!persisted) return null;
+      if (!tokensMatch(persisted.sidHash, sidHash)) return null;
+      if (persisted.remoteAddress !== reqRemote) {
+        store.deleteDashboardSession(sidHash);
+        return null;
+      }
+      // Re-hydrate persisted session with a fresh in-memory csrfToken
+      session = {
+        expiresAtMs: persisted.expiresAtMs,
+        csrfToken: randomBytes(32).toString('hex'),
+        remoteAddress: persisted.remoteAddress,
+        chatLog: []
+      };
+      dashboardSessions.set(sid, session);
+    }
     if (session.expiresAtMs <= Date.now()) {
       dashboardSessions.delete(sid);
+      store.deleteDashboardSession(sidHash);
       return null;
     }
     // IP pin: a stolen cookie replayed from another address is revoked, not just refused.
-    if (session.remoteAddress !== normalizeRemoteAddress(req.socket?.remoteAddress)) {
+    if (session.remoteAddress !== reqRemote) {
       dashboardSessions.delete(sid);
+      store.deleteDashboardSession(sidHash);
       return null;
     }
     return { sid, ...session };
@@ -1104,11 +1128,19 @@ export async function startBridgeDaemon(options = {}) {
       }
       const sid = randomBytes(32).toString('hex');
       const csrfToken = randomBytes(32).toString('hex');
+      const expiresAtMs = nowMs + DASHBOARD_SESSION_MS;
       dashboardSessions.set(sid, {
-        expiresAtMs: nowMs + DASHBOARD_SESSION_MS,
+        expiresAtMs,
         csrfToken,
         remoteAddress,
         chatLog: []
+      });
+      store.saveDashboardSession({
+        sidHash: hashDashboardSid(sid),
+        remoteAddress,
+        expiresAtMs,
+        maxSessions: DASHBOARD_MAX_SESSIONS,
+        nowMs
       });
       sendJson(res, 200, { ok: true, csrfToken }, {
         ...securityHeaders(),
@@ -1440,6 +1472,8 @@ export async function startBridgeDaemon(options = {}) {
         if (body?.enabled === false) {
           await disableDashboardLan();
           persistDashboardLan(false);
+          dashboardSessions.clear();
+          store.revokeAllDashboardSessions();
           sendJson(res, 200, { ok: true, enabled: false, port: null, lanAddresses: listPrivateLanIpv4Addresses() });
           return;
         }
@@ -1450,6 +1484,21 @@ export async function startBridgeDaemon(options = {}) {
       } catch (err) {
         sendJson(res, err?.statusCode || 500, { error: err?.message || 'Failed to configure dashboard LAN listener.' });
       }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/admin/revoke-dashboard-sessions') {
+      if (authenticatedPeerKind !== 'antigravity') {
+        sendJson(res, 403, { error: 'Admin endpoints require antigravity peer credentials.' });
+        return;
+      }
+      if (!isLoopbackRemote(req.socket?.remoteAddress)) {
+        sendJson(res, 403, { error: 'Admin endpoints are restricted to loopback.' });
+        return;
+      }
+      dashboardSessions.clear();
+      const revokedCount = store.revokeAllDashboardSessions();
+      sendJson(res, 200, { ok: true, revokedCount });
       return;
     }
 

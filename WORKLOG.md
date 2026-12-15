@@ -14,6 +14,15 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-15 — Evoluzione `claude-bridge`: Chat Web v2, QR, Risveglio Claude Read-Only, Anti-Scroll Mobile & Sessioni `sha256`
+- **Tipo**: UX Web/Mobile, Risveglio Autonomo Claude, Hook `PreInvocation` & Persistenza Sessioni (`plugins/claude-bridge/`, `.agents/plans/claude-bridge-roadmap.md`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-15_claude-bridge-chat-wakeup-and-mobile-ux.md`](./.agents/worklog.d/2026-12-15_claude-bridge-chat-wakeup-and-mobile-ux.md)
+- **Sintesi**:
+  - Introdotti QR zero-dipendenze (`qr-svg.mjs`), Chat Web v2 in sola analisi (CSRF, IP-pin, rate-limit), UI in italiano semplice con anti-scroll `100dvh` (`360x800`/`1280x800`), `Osservazioni` Postel-compliant e risveglio opt-in `claude.exe` read-only.
+  - Aggiunti hook `PreInvocation` [`ls-lease-hook.mjs`](./plugins/claude-bridge/scripts/ls-lease-hook.mjs), persistenza sessioni `sha256(sid)` in SQLite con revoca `--revoke-sessions` e roadmap delle fasi successive in [`.agents/plans/claude-bridge-roadmap.md`](./.agents/plans/claude-bridge-roadmap.md) (`20/20` test, `2/2` review cieche `APPROVATO`).
+
+---
+
 ## 2026-12-15 — Rilascio `claude-bridge` v1.0.0 (Broker MCP `node:sqlite`, Proxy Claude Desktop MSIX e Dashboard Web v1 + LAN)
 - **Tipo**: Plugin MCP Collaborativo, Sicurezza HTTP/SSE & Dashboard Read-Only (`plugins/claude-bridge/`, `scripts/builtin-baseline.json`, `.agents/reviews/claude-bridge-review.md`)
 - **Dettagli**: [`.agents/worklog.d/2026-12-15_claude-bridge-mcp-and-web-dashboard.md`](./.agents/worklog.d/2026-12-15_claude-bridge-mcp-and-web-dashboard.md)

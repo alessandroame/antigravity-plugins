@@ -256,6 +256,13 @@ export class BridgeStore {
         created_at_ms INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS dashboard_sessions (
+        sid_hash TEXT PRIMARY KEY,
+        remote_address TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('collaboration_active', '1');
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('web_chat_enabled', '1');
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('claude_wakeup_enabled', '0');
@@ -541,6 +548,57 @@ export class BridgeStore {
       )
       .run(eventId, taskId || null, workspaceId || null, kind, JSON.stringify(payload), nowMs);
     return { eventId, taskId, kind, createdAtMs: nowMs };
+  }
+
+  saveDashboardSession({ sidHash, remoteAddress, expiresAtMs, maxSessions = 32, nowMs = Date.now() }) {
+    this.db.prepare('DELETE FROM dashboard_sessions WHERE expires_at_ms <= ?').run(nowMs);
+    this.db
+      .prepare(
+        `INSERT INTO dashboard_sessions (sid_hash, remote_address, expires_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(sid_hash) DO UPDATE SET
+           remote_address = excluded.remote_address,
+           expires_at_ms = excluded.expires_at_ms`
+      )
+      .run(String(sidHash), String(remoteAddress || ''), Number(expiresAtMs), nowMs);
+
+    const overflow = this.db
+      .prepare(
+        `SELECT sid_hash FROM dashboard_sessions
+         ORDER BY created_at_ms DESC
+         LIMIT -1 OFFSET ?`
+      )
+      .all(Math.max(1, Number(maxSessions) || 32));
+    if (overflow.length > 0) {
+      const del = this.db.prepare('DELETE FROM dashboard_sessions WHERE sid_hash = ?');
+      for (const row of overflow) del.run(row.sid_hash);
+    }
+  }
+
+  getDashboardSession(sidHash, nowMs = Date.now()) {
+    const row = this.db
+      .prepare('SELECT sid_hash, remote_address, expires_at_ms, created_at_ms FROM dashboard_sessions WHERE sid_hash = ?')
+      .get(String(sidHash || ''));
+    if (!row) return null;
+    if (row.expires_at_ms <= nowMs) {
+      this.db.prepare('DELETE FROM dashboard_sessions WHERE sid_hash = ?').run(row.sid_hash);
+      return null;
+    }
+    return {
+      sidHash: row.sid_hash,
+      remoteAddress: row.remote_address,
+      expiresAtMs: row.expires_at_ms,
+      createdAtMs: row.created_at_ms
+    };
+  }
+
+  deleteDashboardSession(sidHash) {
+    this.db.prepare('DELETE FROM dashboard_sessions WHERE sid_hash = ?').run(String(sidHash || ''));
+  }
+
+  revokeAllDashboardSessions() {
+    const res = this.db.prepare('DELETE FROM dashboard_sessions').run();
+    return Number(res.changes || 0);
   }
 
   countActiveWebTasks() {
