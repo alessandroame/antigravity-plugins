@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "broker": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-stdio-proxy.mjs",
+        "--peer",
+        "antigravity"
+      ]
+    }
+  }
+}

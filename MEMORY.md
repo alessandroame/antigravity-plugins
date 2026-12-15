@@ -42,6 +42,9 @@ Registro distillato per dominio dei vincoli architetturali e delle particolarit√
 - **Rilevamento Conversazione Attiva su NTFS (`transcript.jsonl` mtime) e Ridenominazione `ConversationService` / Connect-RPC (`set-chat-title.mjs`)**:
   - *Insidia*: Su NTFS l'`mtime` di `brain/<id>` non segue `transcript.jsonl`, e Antigravity Desktop inietta ora `ANTIGRAVITY_CONVERSATION_ID` insieme a `ANTIGRAVITY_LS_ADDRESS` (per cui testare `ANTIGRAVITY_CONVERSATION_ID` come proxy Cloud creava falsi `.chat-title.json` sotto `~/.gemini/jetski/brain` in caso di errore HTTP).
   - *Regola*: Invocare in via primaria `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/UpdateConversation` (`x-antigravity-csrf-token`, validando rigorosamente `host:port` e `[ipv6]:port`) con fallback su `UpdateConversationAnnotations`, confinando lo stub Cloud a `!officialLsAddr && existsSync(cloudBrainDir)`.
+- **Broker `claude-bridge` (`Claude-Data` MSIX 19.x, `ls-lease.json` & LAN Isolata)**:
+  - *Insidia*: Claude Desktop 19.x MSIX usa `%LOCALAPPDATA%\Claude-Data\claude_*` e `claude.exe` embedded per Code; lo spawner MCP non eredita `ANTIGRAVITY_LS_ADDRESS`; esporre `/mcp` su `0.0.0.0` espone gli agenti alla LAN.
+  - *Regola*: Preferire `Claude-Data` (saltando tombstone `.user-data-left*`), registrare Chat + `claude.exe mcp add-json --scope user`, persistere `ls-lease.json` (`0600`) e isolare la LAN su un listener solo-dashboard RFC1918 con `Host` check `421` (`bridge-daemon.mjs`).
 
 ---
 
@@ -59,9 +62,9 @@ Registro distillato per dominio dei vincoli architetturali e delle particolarit√
 - **Test Discovery, Guardia Tampering, `anti-ricettoni` & Tetto `2`-Round `Blind Diff Critic` (`engineering-workflow` `v1.3.1`, `engineering-sobriety`)**:
   - *Insidia*: `git diff` multi-repo o argomenti troncati ingannano il gate `Stop`; dopo `RICHIEDE_FIX`, `stageKey` cambia ad ogni edit causando loop infiniti di `Blind Diff Critic`, mentre `manage_subagents` `kill`/`kill_all` lasciava `pendingSubagentIds` sporco e silenzioso al secondo `Stop`.
   - *Regola*: Usare `resolveTurnCommandOutcomes`, `extractEditOperations`, `analyzeTranscriptRetryLoops` e `verifyIndependentAuditInTranscript` con `MAX_BLIND_AUDIT_ROUNDS_PER_TURN = 2` (solo round separati da reali mutazioni via `isTurnMutationStep`, ignorando critic pre-edit), ripulire `extractKilledSubagentUuids` (`:kN` in `stageKey`) mantenendo Stage 1 obbligatorio dopo il Round 2.
-- **Sobriet√† Lessicale e Bando Calchi Inglesi (`engineering-sobriety`, `ab-bench`, `skizzo`)**:
-  - *Insidia*: Calchi letterali dall'inglese (`cassetti`, `ondate`, `oracoli deterministici`) producono italiano innaturale in chat.
-  - *Regola*: Vietare i calchi letterali dall'inglese nella prosa italiana quando esiste il termine italiano o tecnico appropriato (`sezioni espandibili`, `cicli di prova`, `test automatici`) come da [`engineering-sobriety/rules/AGENTS.md`](./plugins/engineering-sobriety/rules/AGENTS.md).
+- **Sobriet√† Lessicale e Bando Calchi Inglesi (`engineering-sobriety`)**:
+  - *Insidia*: Calchi letterali (`cassetti`, `ondate`, `oracoli deterministici`) degradano la prosa IT.
+  - *Regola*: Usare termini italiani o tecnici naturali (`sezioni espandibili`, `cicli di prova`, `test automatici`) come da [`AGENTS.md`](./plugins/engineering-sobriety/rules/AGENTS.md).
 
 ---
 

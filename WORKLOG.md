@@ -14,6 +14,15 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 
 ---
 
+## 2026-12-15 — Rilascio `claude-bridge` v1.0.0 (Broker MCP `node:sqlite`, Proxy Claude Desktop MSIX e Dashboard Web v1 + LAN)
+- **Tipo**: Plugin MCP Collaborativo, Sicurezza HTTP/SSE & Dashboard Read-Only (`plugins/claude-bridge/`, `scripts/builtin-baseline.json`, `.agents/reviews/claude-bridge-review.md`)
+- **Dettagli**: [`.agents/worklog.d/2026-12-15_claude-bridge-mcp-and-web-dashboard.md`](./.agents/worklog.d/2026-12-15_claude-bridge-mcp-and-web-dashboard.md)
+- **Sintesi**:
+  - Implementato il broker locale `node:sqlite` WAL (`bridge-store.mjs`, `bridge-daemon.mjs`, `mcp-protocol.mjs`, `mcp-stdio-proxy.mjs`, `claude-bridge.mjs`) con allowlist multi-repo, chiusura completa dei rilievi `F1..F7`/`V1..V2`, registrazione MSIX `Claude-Data` + scheda Code e risveglio bidirezionale verificato live.
+  - Realizzata in collaborazione diretta con Claude Desktop la Dashboard Web v1 (`ui/dashboard.html`, `--dashboard [--lan|--lan-off]`, `--wait-task`) con `Host` anti-rebinding, cookie `HttpOnly; SameSite=Strict`, CSP nonce, SSE live e listener LAN isolato da `/mcp` (`207/207` test verdi, `Blind Diff Critic` `APPROVATO`, browser `1280x800`/`360x800` `0` violazioni).
+
+---
+
 ## 2026-12-10 — Guardiano Automatico Collisioni Post-Update (`validate.mjs` + `router-pre-hook.mjs`), Fix `PreToolUse` `allow` & API `ConversationService`
 - **Tipo**: Guardia Collisioni `L3`, Parser JSONC URI-Safe, Conformità Contratto `PreToolUse` & Fast-Path RPC (`scripts/`, `adaptive-router`, `skill-governance`, `cognitive-persistence`)
 - **Dettagli**: [`.agents/worklog.d/2026-12-10_post-update-collision-watchdog-jsonc-and-conversations-api.md`](./.agents/worklog.d/2026-12-10_post-update-collision-watchdog-jsonc-and-conversations-api.md)
@@ -128,13 +137,4 @@ Giornale a finestra mobile (rolling window, max **250–300 righe** / **ultimi 1
 - **Dettagli**: [`.agents/worklog.d/2026-11-09_context-window-footer-telemetry-analytics.md`](file:///c:/github/antigravity-plugins/.agents/worklog.d/2026-11-09_context-window-footer-telemetry-analytics.md)
 - **Sintesi**:
   - Aggiornato il formato del footer automatico di fine risposta da 3 a 4 valori (`> Prompt #<N>: <in> in / <out> out · Contesto: <ctx> · Sessione: <totSessione>`) per esporre in tempo reale l'occupazione della finestra di contesto (`input_tokens + cache_read_tokens` dell'ultimo passo) in [`plugins/telemetry-analytics/rules/AGENTS.md`](file:///c:/github/antigravity-plugins/plugins/telemetry-analytics/rules/AGENTS.md) e nel bootstrap globale [`scripts/sync-to-global.mjs`](file:///c:/github/antigravity-plugins/scripts/sync-to-global.mjs).
-
----
-
-## 2026-11-08 — Bootstrap Cloud Permanente (`~/.gemini/GEMINI.md`), Bonifica Ricettoni (`Anti-Illusion` & `Anti-Example Hardcoding`), Guardia L3 `mandatory-exit-oracle-check` e Taglio Consumo Token (`LOW` Tier)
-- **Tipo**: Architettura Ibrida Desktop/Cloud, Bonifica Euristiche `Anti-Illusion`, Guardie L3 `mapek` & Ottimizzazione Token (`proactive-mentorship`, `skizzo`, `pattern-harvester`, `adaptive-router`, `engineering-workflow`, `telemetry-analytics`)
-- **Dettagli**: [`.agents/worklog.d/2026-11-08_cloud-session-supervision-and-preventive-prompt-review.md`](file:///home/antigravity/alessandroame/antigravity-plugins/.agents/worklog.d/2026-11-08_cloud-session-supervision-and-preventive-prompt-review.md)
-- **Sintesi**:
-  - Risolto il mancato caricamento dei plugin nelle sessioni Cloud (`jetski`) compilando i contratti Always-On in `~/.gemini/GEMINI.md`, tagliando i round-trip CLI separati sui turni meccanici `LOW` (`commit e push`, `si`, `procedi`, `/memory-sync`), velocizzando la sincronizzazione FUSE (`size + mtimeMs` in [`sync-to-global.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/scripts/sync-to-global.mjs)) e attivando la guardia deterministica L3 [`mandatory-exit-oracle-check.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/mapek/scripts/guards/mandatory-exit-oracle-check.mjs) (`mapek-353df5ce`).
-  - Bonificati 7 ricettoni cross-plugin: rimossi i `token_usage` sintetici (`18000/12000/950`) e il fallback `task:task-<num>.log` in [`session-miner.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/proactive-mentorship/scripts/session-miner.mjs) e [`harvester-engine.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/pattern-harvester/core/harvester-engine.mjs) (eliminato il falso positivo `pat-1e65506c77`), rimossi i vocaboli 3D di `GlideMind` da [`triage.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/skizzo/scripts/triage.mjs), azzerate le durate fittizie `25000ms` in [`router-engine.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/adaptive-router/core/router-engine.mjs) e generalizzata la guardia `HEURISTIC_ALIAS_OR_MAGIC_SCALE` in [`review-guard-engine.mjs`](file:///home/antigravity/alessandroame/antigravity-plugins/plugins/engineering-workflow/core/review-guard-engine.mjs).
 

@@ -1,5 +1,11 @@
 # Piano Esecutivo: Ponte a Ruoli Incrociati Antigravity <-> Claude Code (`plugins/claude-bridge`)
 
+> [!NOTE]
+> **Documento Superato da `plugins/claude-bridge` `v1.0.0` (2026-12-15)** — Questa bozza dell'11 dicembre resta in archivio come riferimento storico. L'implementazione reale ha introdotto 3 evoluzioni approvate:
+> 1. **Proxy MCP per Claude Desktop GUI (`claude_desktop_config.json`) anziché `.mcp.json` + CLI `claude -p`**: Claude Desktop GUI ignora `.mcp.json` (specifico di Claude Code CLI) e usa `claude_desktop_config.json` (MSIX/Win32/macOS/Linux); il bridge non lancia sottoprocessi `claude`.
+> 2. **Allowlist multi-progetto configurabile (`--allow-workspace`)**: sostituisce il vincolo statico al solo `paraglidersim` mantenendo `workspace-fence.mjs` (`realpathSync` + `--git-common-dir`) e blocco path sensibili.
+> 3. **Mappatura moduli reali v1.0.0**: `handoff-contract.mjs`, `claude-runner.mjs` e `agy-review-mcp.mjs` sono stati unificati in `core/bridge-store.mjs` (`node:sqlite` WAL), `core/capability-router.mjs`, `core/mcp-protocol.mjs`, `scripts/bridge-daemon.mjs`, `scripts/mcp-stdio-proxy.mjs`, `scripts/claude-bridge.mjs` e `ui/board.html`.
+
 > **Istruzione per l'Agente (Sessione Locale o Cloud)**: esegui questo piano sequenzialmente dal **Lotto 1** al **Lotto 4**. Usa esclusivamente percorsi relativi al repository o `~` (zero percorsi assoluti di macchina) e mantieni l'isolamento ermetico al solo workspace `paraglidersim`.
 
 ---

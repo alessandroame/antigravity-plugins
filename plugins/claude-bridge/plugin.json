@@ -1,0 +1,11 @@
+{
+  "name": "claude-bridge",
+  "displayName": "Claude Bridge — Cooperazione MCP Bidirezionale Antigravity e Claude Desktop",
+  "description": "Broker MCP locale su SQLite WAL con allowlist multi-progetto, lock Single-Writer per worktree, revisione cieca incrociata (Author != Auditor), risveglio attivo di Antigravity e vista laterale MCP App.",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "Esegui /claude-bridge --doctor per verificare lo stato del Broker MCP e il percorso di configurazione di Claude Desktop",
+    "Autorizza questo repository in /claude-bridge e prepara una revisione cieca incrociata sul diff corrente",
+    "Apri il pannello Claude Bridge per controllare gli incarichi in coda e i lock sui worktree attivi"
+  ]
+}

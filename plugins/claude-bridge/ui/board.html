@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Claude Bridge</title>
+  <style>
+    :root {
+      --bg-primary: var(--color-background-primary, #f8fafc);
+      --bg-secondary: var(--color-background-secondary, #ffffff);
+      --bg-tertiary: var(--color-background-tertiary, #eef2f6);
+      --text-primary: var(--color-text-primary, #0f172a);
+      --text-secondary: var(--color-text-secondary, #475569);
+      --border-primary: var(--color-border-primary, #cbd5e1);
+      --accent-primary: #0f4c81;
+      --accent-contrast: #ffffff;
+      --status-ok-bg: #dcfce7;
+      --status-ok-fg: #14532d;
+      --status-warn-bg: #fef3c7;
+      --status-warn-fg: #78350f;
+      --status-paused-bg: #e2e8f0;
+      --status-paused-fg: #334155;
+      --font-main: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg-primary: var(--color-background-primary, #0f172a);
+        --bg-secondary: var(--color-background-secondary, #1e293b);
+        --bg-tertiary: var(--color-background-tertiary, #334155);
+        --text-primary: var(--color-text-primary, #f8fafc);
+        --text-secondary: var(--color-text-secondary, #cbd5e1);
+        --border-primary: var(--color-border-primary, #475569);
+        --accent-primary: #38bdf8;
+        --accent-contrast: #0f172a;
+        --status-ok-bg: #14532d;
+        --status-ok-fg: #dcfce7;
+        --status-warn-bg: #78350f;
+        --status-warn-fg: #fef3c7;
+        --status-paused-bg: #334155;
+        --status-paused-fg: #f1f5f9;
+      }
+    }
+
+    :root[data-theme="dark"] {
+      --bg-primary: var(--color-background-primary, #0f172a);
+      --bg-secondary: var(--color-background-secondary, #1e293b);
+      --bg-tertiary: var(--color-background-tertiary, #334155);
+      --text-primary: var(--color-text-primary, #f8fafc);
+      --text-secondary: var(--color-text-secondary, #cbd5e1);
+      --border-primary: var(--color-border-primary, #475569);
+      --accent-primary: #38bdf8;
+      --accent-contrast: #0f172a;
+      --status-ok-bg: #14532d;
+      --status-ok-fg: #dcfce7;
+      --status-warn-bg: #78350f;
+      --status-warn-fg: #fef3c7;
+      --status-paused-bg: #334155;
+      --status-paused-fg: #f1f5f9;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      max-width: 100%;
+      min-height: 100dvh;
+      overflow-x: hidden;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-main);
+      font-size: 14px;
+      line-height: 1.4;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      width: 100%;
+    }
+
+    .top-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 12px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-primary);
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 28px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .hero-metric {
+      font-size: 22px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      color: var(--text-primary);
+    }
+
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      background: var(--status-ok-bg);
+      color: var(--status-ok-fg);
+    }
+
+    .status-pill.is-paused {
+      background: var(--status-paused-bg);
+      color: var(--status-paused-fg);
+    }
+
+    .action-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      min-width: 48px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      background: var(--accent-primary);
+      color: var(--accent-contrast);
+      border-color: var(--accent-primary);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+
+    .filter-strip {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      overflow-x: auto;
+      touch-action: pan-x;
+      background: var(--bg-primary);
+      border-bottom: 1px solid var(--border-primary);
+    }
+
+    .filter-btn {
+      flex: 0 0 auto;
+      min-height: 48px;
+      min-width: 48px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--accent-primary);
+      color: var(--accent-contrast);
+      border-color: var(--accent-primary);
+    }
+
+    .filter-btn:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+
+    .board-canvas {
+      flex: 1 1 auto;
+      min-height: max(300px, calc(100dvh - 156px));
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .card-meta {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .card-body {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+    }
+
+    .badge-warn {
+      background: var(--status-warn-bg);
+      color: var(--status-warn-fg);
+    }
+
+    .badge-ok {
+      background: var(--status-ok-bg);
+      color: var(--status-ok-fg);
+    }
+
+    .kv-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .empty-note {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="top-row">
+        <h1 class="brand-title">Claude Bridge</h1>
+        <span id="hero-active-count" class="hero-metric">2 incarichi</span>
+      </div>
+      <div class="controls-row">
+        <span id="session-badge" class="status-pill">ATTIVA</span>
+        <div class="action-group">
+          <button id="btn-toggle-session" class="btn btn-primary" type="button">Pausa</button>
+          <button id="btn-refresh" class="btn" type="button">Aggiorna</button>
+        </div>
+      </div>
+    </header>
+
+    <nav class="filter-strip" aria-label="Filtri coda Claude Bridge">
+      <button id="filter-all" class="filter-btn" type="button" data-filter="all" aria-pressed="true">Tutti</button>
+      <button id="filter-queued" class="filter-btn" type="button" data-filter="queued" aria-pressed="false">Coda</button>
+      <button id="filter-reviews" class="filter-btn" type="button" data-filter="reviews" aria-pressed="false">Revisioni</button>
+      <button id="filter-locks" class="filter-btn" type="button" data-filter="locks" aria-pressed="false">Lock</button>
+    </nav>
+
+    <main id="board-primary-canvas" class="board-canvas" data-primary-canvas data-active-filter="all"></main>
+  </div>
+
+  <script>
+    (() => {
+      const APP_INFO = { name: 'Claude Bridge', version: '1.0.0' };
+      const PROTOCOL_VERSION = '2026-01-26';
+
+      function createPreviewSnapshot() {
+        return {
+          sessionActive: true,
+          workspaces: [
+            {
+              workspaceId: 'preview-ws-1',
+              canonicalRoot: 'repo/paraglidersim',
+              label: 'paraglidersim',
+              enabled: true
+            }
+          ],
+          activePeers: [
+            { peerId: 'antigravity-ls', hostKind: 'antigravity', lastSeenMs: Date.now() },
+            { peerId: 'claude-desktop-msix', hostKind: 'claude-desktop', lastSeenMs: Date.now() }
+          ],
+          activeLocks: [
+            {
+              worktreePath: 'repo/paraglidersim/.worktrees/solver-fix',
+              ownerPeer: 'claude-desktop',
+              taskId: 'task-preview-01'
+            }
+          ],
+          counts: { queued: 1, inProgress: 1, completed: 1, escalated: 0 },
+          recentTasks: [
+            {
+              taskId: 'task-preview-01',
+              capability: 'surgical_worktree_code',
+              authorPeer: 'antigravity',
+              targetPeer: 'claude-desktop',
+              status: 'IN_PROGRESS',
+              blindMode: false,
+              round: 1,
+              verdict: null,
+              goal: 'Implementare passo integrazione RK4 su worktree isolato.',
+              worktreePath: 'repo/paraglidersim/.worktrees/solver-fix'
+            },
+            {
+              taskId: 'task-preview-02',
+              capability: 'blind_diff_review',
+              authorPeer: 'antigravity',
+              targetPeer: 'claude-desktop',
+              status: 'QUEUED',
+              blindMode: true,
+              round: 1,
+              verdict: null,
+              goal: 'Revisione cieca diff modulo telemetria senza storico autore.',
+              worktreePath: 'repo/paraglidersim'
+            },
+            {
+              taskId: 'task-preview-03',
+              capability: 'blind_diff_review',
+              authorPeer: 'claude-desktop',
+              targetPeer: 'antigravity',
+              status: 'COMPLETED',
+              blindMode: true,
+              round: 1,
+              verdict: 'APPROVATO',
+              goal: 'Verifica equazioni e probe UI 360x800 su vista telemetria.',
+              worktreePath: 'repo/paraglidersim'
+            }
+          ]
+        };
+      }
+
+      const state = {
+        activeFilter: 'all',
+        hostConnected: false,
+        nextRpcId: 2,
+        pendingRpc: new Map(),
+        snapshot: createPreviewSnapshot()
+      };
+
+      const canvasEl = document.getElementById('board-primary-canvas');
+      const heroEl = document.getElementById('hero-active-count');
+      const sessionBadgeEl = document.getElementById('session-badge');
+      const toggleBtnEl = document.getElementById('btn-toggle-session');
+      const refreshBtnEl = document.getElementById('btn-refresh');
+      const filterButtons = [...document.querySelectorAll('.filter-btn')];
+
+      function el(tag, attrs = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null) continue;
+          if (k === 'className') node.className = String(v);
+          else node.setAttribute(k, String(v));
+        }
+        for (const child of children) {
+          if (typeof child === 'string') {
+            node.appendChild(document.createTextNode(child));
+          } else if (child) {
+            node.appendChild(child);
+          }
+        }
+        return node;
+      }
+
+      function applyHostVariables(vars) {
+        if (!vars || typeof vars !== 'object') return;
+        for (const [name, value] of Object.entries(vars)) {
+          if (name.startsWith('--') && typeof value === 'string') {
+            document.documentElement.style.setProperty(name, value);
+          }
+        }
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== 'object') return;
+        if (ctx.theme === 'dark' || ctx.theme === 'light') {
+          document.documentElement.setAttribute('data-theme', ctx.theme);
+        }
+        if (ctx.styles && ctx.styles.variables) {
+          applyHostVariables(ctx.styles.variables);
+        }
+      }
+
+      function buildStatusCard(snap) {
+        const peersText = snap.activePeers.length > 0
+          ? snap.activePeers.map((p) => p.hostKind).join(' · ')
+          : 'Nessun peer attivo';
+        const wsCount = snap.workspaces.length;
+        return el('section', { className: 'card' }, [
+          el('div', { className: 'card-header' }, [
+            el('h2', { className: 'card-title' }, ['Stato Collegamento']),
+            el('span', { className: 'card-meta' }, [`${wsCount} repo`])
+          ]),
+          el('div', { className: 'kv-row' }, [
+            el('span', { className: 'badge' }, [`Peer: ${peersText}`]),
+            el('span', { className: 'badge' }, [`Coda: ${snap.counts.queued}`]),
+            el('span', { className: 'badge' }, [`Attivi: ${snap.counts.inProgress}`]),
+            el('span', { className: 'badge badge-ok' }, [`Chiusi: ${snap.counts.completed}`])
+          ])
+        ]);
+      }
+
+      function buildTaskCard(task) {
+        const verdictClass =
+          task.verdict === 'APPROVATO'
+            ? 'badge badge-ok'
+            : task.verdict === 'RICHIEDE_FIX' || task.verdict === 'CONFLITTO_SOGLIE'
+              ? 'badge badge-warn'
+              : 'badge';
+        return el('article', { className: 'card' }, [
+          el('div', { className: 'card-header' }, [
+            el('h2', { className: 'card-title' }, [`${task.authorPeer} -> ${task.targetPeer}`]),
+            el('span', { className: 'card-meta' }, [`${task.round} round`])
+          ]),
+          el('p', { className: 'card-body' }, [task.goal]),
+          el('div', { className: 'kv-row' }, [
+            el('span', { className: 'badge' }, [task.capability]),
+            el('span', { className: verdictClass }, [task.verdict || task.status]),
+            task.blindMode ? el('span', { className: 'badge' }, ['Revisione cieca']) : null
+          ])
+        ]);
+      }
+
+      function buildLockCard(lock) {
+        return el('article', { className: 'card' }, [
+          el('div', { className: 'card-header' }, [
+            el('h2', { className: 'card-title' }, ['Lock Single-Writer']),
+            el('span', { className: 'card-meta' }, [lock.ownerPeer])
+          ]),
+          el('p', { className: 'card-body' }, [lock.worktreePath]),
+          el('div', { className: 'kv-row' }, [
+            el('span', { className: 'badge badge-warn' }, [lock.taskId || 'lock manuale'])
+          ])
+        ]);
+      }
+
+      function render() {
+        const snap = state.snapshot;
+        const activeCount = (snap.counts.queued || 0) + (snap.counts.inProgress || 0);
+        heroEl.textContent = `${activeCount} ${activeCount === 1 ? 'incarico' : 'incarichi'}`;
+
+        if (snap.sessionActive) {
+          sessionBadgeEl.textContent = 'ATTIVA';
+          sessionBadgeEl.classList.remove('is-paused');
+          toggleBtnEl.textContent = 'Pausa';
+        } else {
+          sessionBadgeEl.textContent = 'PAUSA';
+          sessionBadgeEl.classList.add('is-paused');
+          toggleBtnEl.textContent = 'Attiva';
+        }
+
+        canvasEl.setAttribute('data-active-filter', state.activeFilter);
+        for (const btn of filterButtons) {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-filter') === state.activeFilter ? 'true' : 'false');
+        }
+
+        const nodes = [buildStatusCard(snap)];
+
+        if (state.activeFilter === 'locks') {
+          if (snap.activeLocks.length === 0) {
+            nodes.push(el('section', { className: 'card' }, [el('p', { className: 'empty-note' }, ['Nessun lock attivo sui worktree.'])]));
+          } else {
+            for (const lk of snap.activeLocks.slice(0, 3)) {
+              nodes.push(buildLockCard(lk));
+            }
+          }
+        } else {
+          let filteredTasks = snap.recentTasks || [];
+          if (state.activeFilter === 'queued') {
+            filteredTasks = filteredTasks.filter((t) => t.status === 'QUEUED' || t.status === 'IN_PROGRESS');
+          } else if (state.activeFilter === 'reviews') {
+            filteredTasks = filteredTasks.filter((t) => t.blindMode || t.capability === 'blind_diff_review');
+          }
+
+          if (filteredTasks.length === 0) {
+            nodes.push(el('section', { className: 'card' }, [el('p', { className: 'empty-note' }, ['Nessun incarico per il filtro selezionato.'])]));
+          } else {
+            const grid = el('div', { className: 'cards-grid' }, filteredTasks.slice(0, 3).map(buildTaskCard));
+            nodes.push(grid);
+          }
+
+          if (state.activeFilter === 'all' && snap.activeLocks.length > 0) {
+            nodes.push(buildLockCard(snap.activeLocks[0]));
+          }
+        }
+
+        canvasEl.replaceChildren(...nodes);
+      }
+
+      function callHostServerTool(name, args) {
+        if (!state.hostConnected || !window.parent || window.parent === window) {
+          return Promise.resolve(null);
+        }
+        const id = state.nextRpcId++;
+        return new Promise((resolveCall, rejectCall) => {
+          const timer = setTimeout(() => {
+            state.pendingRpc.delete(id);
+            rejectCall(new Error('Host tool call timeout'));
+          }, 8000);
+          state.pendingRpc.set(id, { resolveCall, rejectCall, timer });
+          window.parent.postMessage(
+            {
+              jsonrpc: '2.0',
+              id,
+              method: 'tools/call',
+              params: { name, arguments: args || {} }
+            },
+            '*'
+          );
+        });
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
+        const msg = event.data;
+        if (!msg || msg.jsonrpc !== '2.0') return;
+
+        if (msg.id === 1 && msg.result && msg.result.protocolVersion) {
+          state.hostConnected = true;
+          applyHostContext(msg.result.hostContext);
+          window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, '*');
+          return;
+        }
+
+        if (msg.id !== undefined && state.pendingRpc.has(msg.id)) {
+          const entry = state.pendingRpc.get(msg.id);
+          state.pendingRpc.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.error) entry.rejectCall(msg.error);
+          else entry.resolveCall(msg.result);
+          return;
+        }
+
+        if (msg.method === 'ping' && msg.id !== undefined) {
+          window.parent.postMessage({ jsonrpc: '2.0', id: msg.id, result: {} }, '*');
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/host-context-changed') {
+          applyHostContext(msg.params);
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/tool-result' && msg.params && msg.params.structuredContent) {
+          state.snapshot = msg.params.structuredContent;
+          render();
+        }
+      });
+
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'ui/initialize',
+            params: {
+              protocolVersion: PROTOCOL_VERSION,
+              appInfo: APP_INFO,
+              appCapabilities: {}
+            }
+          },
+          '*'
+        );
+      }
+
+      for (const btn of filterButtons) {
+        btn.addEventListener('click', () => {
+          state.activeFilter = btn.getAttribute('data-filter') || 'all';
+          render();
+        });
+      }
+
+      toggleBtnEl.addEventListener('click', async () => {
+        const nextActive = !state.snapshot.sessionActive;
+        state.snapshot = { ...state.snapshot, sessionActive: nextActive };
+        render();
+        try {
+          const res = await callHostServerTool('app_set_session_state', { sessionActive: nextActive });
+          if (res && res.structuredContent) {
+            state.snapshot = res.structuredContent;
+            render();
+          }
+        } catch {
+          // Keep local UI state if host call is unavailable
+        }
+      });
+
+      refreshBtnEl.addEventListener('click', async () => {
+        try {
+          const res = await callHostServerTool('bridge_status', {});
+          if (res && res.structuredContent) {
+            state.snapshot = res.structuredContent;
+          }
+        } catch {
+          // Standalone preview mode remains responsive
+        }
+        render();
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,10 +1,10 @@
 {
-  "checksum": "builtin:b073bc1b8e3cd687267d8642b54de9908d84e7cfa94f01acd7631731b5b7c973\ncontrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd",
-  "fileCount": 27,
+  "checksum": "builtin:a25d9938b6713879786d059b2b761f6c99a453a69842d1a7e730e86110d66beb\ncontrib:f60cbedd453502d7324e2f5832e7ea010b30d021a75b2f13989f2a125c06dccd",
+  "fileCount": 32,
   "files": {
     "agy-customizations/docs/hooks.md": {
-      "sha256": "4f1570f37b3dd0ce3058ac0bf66ed3f32d247be174be489fe99d0fa639086ad8",
-      "bytes": 18751,
+      "sha256": "e68155616f4a6dd70ff4195a59689dcca9e7dc0daf26638c66cc4c7e3ea46e94",
+      "bytes": 18974,
       "headings": [
         "# Lifecycle Hooks (`hooks.json`)",
         "## File Format",
@@ -37,8 +37,8 @@
       ]
     },
     "agy-customizations/docs/json_configs.md": {
-      "sha256": "c15221be619c411058179fb1da85195894e33502dd074eba64e6a609572488b6",
-      "bytes": 4904,
+      "sha256": "dc0c0a47794f48d1f22db99c01eed662b97cd162994ae1863141ee9aaaf0ad39",
+      "bytes": 5704,
       "headings": [
         "# JSON Configuration Files",
         "## Configuration Schema",
@@ -141,10 +141,10 @@
       ]
     },
     "antigravity_guide/references/app.md": {
-      "sha256": "acf9439be64a95e68dab98b284c060838875d30d9d8ab9d7b925f9523670e81c",
-      "bytes": 3733,
+      "sha256": "e9d65f5e42ae8feb1a7d8d26b7adf137e75f3157b6ad19b2ac2344c6f29c3d0e",
+      "bytes": 5523,
       "headings": [
-        "# Antigravity 2.0 Reference",
+        "# Antigravity App (Antigravity 2.0) Reference",
         "## 1. Unified Interface Surfaces",
         "### Left-hand Sidebar",
         "### Chat Canvas",
@@ -153,11 +153,13 @@
         "### Project-Level Settings",
         "## 3. Further Reading"
       ],
-      "concepts": []
+      "concepts": [
+        "mcp_config.json"
+      ]
     },
     "antigravity_guide/references/cli.md": {
-      "sha256": "459434043f736c39c3d8be3ffe5d2a8da695e754373ecc69672044ffc14c29f0",
-      "bytes": 1756,
+      "sha256": "a5d13012fa6ca02c40bbba7e7cc4e17ac518ed859a6e7b82801f580db7f00ec2",
+      "bytes": 2633,
       "headings": [
         "# Antigravity CLI (`agy`) Reference",
         "## 1. Getting Started",
@@ -165,14 +167,16 @@
         "## 3. Configuration"
       ],
       "concepts": [
+        "/credits",
         "/exit",
         "/help",
-        "/quit"
+        "/quit",
+        "/usage"
       ]
     },
     "antigravity_guide/references/ide.md": {
-      "sha256": "e3da87b168f25f229a14a4547d7833e8e49191f1a85346f463c01f886a64693d",
-      "bytes": 3399,
+      "sha256": "83636b7ddecc2522d324853d0a5766f99442e5047fa773d7b0216d0c9d7b82b4",
+      "bytes": 3980,
       "headings": [
         "# Antigravity IDE Reference",
         "## 1. Core AI Modalities",
@@ -180,13 +184,36 @@
         "### B. Instructive: Inline Command (<kbd>⌘</kbd>+<kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>I</kbd>)",
         "### C. Collaborative: Sidebar Chat & Agent",
         "## 2. Editor UI Integrations",
-        "## 3. Workspace Integration"
+        "## 3. Workspace Integration",
+        "## 4. Official IDE Extensions"
       ],
       "concepts": []
     },
+    "antigravity_guide/references/plans-and-billing.md": {
+      "sha256": "d40934a33faeb8c7620dc3bd8a33e3fed9fa9c5d58446906ac1a70d9f00e6026",
+      "bytes": 13525,
+      "headings": [
+        "# Accounts, Plans, Quota & Billing Reference",
+        "## 1. Account Types & Plans at a Glance",
+        "## 2. Signing In",
+        "## 3. Google Workspace: Team Plans (Gemini for business), Workspace PAYG & Starter Quota",
+        "### Plans & Seats",
+        "### Shared Quota & No Consumer 5h/Weekly Resets",
+        "### Third-Party Models, Overages & Billing Troubleshooting",
+        "### Admin Controls, Telemetry & API Keys",
+        "## 4. Google Cloud Project Pay As You Go & Gemini Enterprise",
+        "## 5. Personal Google Accounts (Consumer Plans)",
+        "## 6. Live Documentation"
+      ],
+      "concepts": [
+        "/credits",
+        "/settings",
+        "/usage"
+      ]
+    },
     "antigravity_guide/references/sdk.md": {
-      "sha256": "a20587f3cedf7b8c6f7501f71fc7985d76c64007f7581690f68c0ffdc4357560",
-      "bytes": 3130,
+      "sha256": "0557c2c64f08e58f8b8fb324d023c33ddb5790d18686bdd85e30d2ad12073e02",
+      "bytes": 3427,
       "headings": [
         "# Antigravity Python SDK Reference",
         "## 1. Installation",
@@ -200,20 +227,39 @@
       "concepts": []
     },
     "antigravity_guide/SKILL.md": {
-      "sha256": "dcbd51a203cfaed8c8d057df5c998d6c95382c2f08974e3bfe50174dc719f292",
-      "bytes": 3742,
+      "sha256": "6d1180a356d8783cf94a7779276706400f3d69c0a453208ae4d5f6f5e0d7413b",
+      "bytes": 8863,
       "headings": [
         "# Google Antigravity (AGY) Guide & Sitemap",
-        "## 1. Surfaces Sitemap (Offline Subdocs)",
-        "## 2. Smart Hybrid Retrieval: When to Fetch Live Docs"
+        "## 1. Disambiguating Antigravity Models, Plans & Features",
+        "## 2. Surfaces & Topics Sitemap (Offline Subdocs)",
+        "## 3. Smart Hybrid Retrieval: How to Query Live Docs",
+        "### Models, Plans, Upgrades & Machine-Readable APIs",
+        "### Core Feature Sitemap"
       ],
       "concepts": [
+        "/docs",
         "antigravity-guide"
       ]
     },
+    "automation/references/verifying_delivery.md": {
+      "sha256": "997e80edcf0672133cb5f8c612dadcb1b6fc8788f37c7cdf9f15c6fa3affbb0a",
+      "bytes": 12203,
+      "headings": [
+        "# Verifying That a Scheduled Automation Actually Delivered",
+        "## Observable verification flow",
+        "## Why exit code 0 is not delivery",
+        "## Smoke-test every wrapper before trusting it",
+        "## Name an expected output and check its freshness",
+        "## Reading a miss"
+      ],
+      "concepts": [
+        "sidecar.json"
+      ]
+    },
     "automation/SKILL.md": {
-      "sha256": "371fd9b4171ceb0baad3f9e50ad4d7e5c68d8571334484728bcd784738ef1c99",
-      "bytes": 13225,
+      "sha256": "3b374ab71a3d584a4df141e95cf682907f55a6450311877047be0eef91be7967",
+      "bytes": 16534,
       "headings": [
         "# Scheduled Automations",
         "## Quick Start (5-Turn Creation Flow)",
@@ -225,7 +271,8 @@
         "### 1. Translate Schedule & Author Self-Contained Run Prompt",
         "### 2. Announce Automation Creation & Write `<configDir>/sidecars/<sidecar-id>/sidecar.json`",
         "### 3. Point to the Dashboard (with Automation Name) & Ask to Test-Run for Reliable Permissions",
-        "## Step 5: If the User Chooses to Test-Run the Task Now"
+        "## Step 5: If the User Chooses to Test-Run the Task Now",
+        "## Step 6: Verify & Troubleshoot Delivery"
       ],
       "concepts": [
         "/automation",
@@ -253,6 +300,12 @@
         "ConversationService"
       ]
     },
+    "document_deliverables/SKILL.md": {
+      "sha256": "60b64caf64cb65410d8ab7fa9a4f7db942dde2cc6f96443f8fa558864c43be3e",
+      "bytes": 575,
+      "headings": [],
+      "concepts": []
+    },
     "generative_ui/SKILL.md": {
       "sha256": "850e8f6cfff62c36d4f5bfa34a2c6b463fca123dcea6f1910224692a2c2ab837",
       "bytes": 7999,
@@ -279,8 +332,8 @@
       ]
     },
     "mcp-app-development/SKILL.md": {
-      "sha256": "bcc11c13d0c27ec58b5c51c5f9e4b9afdce284d8d5a1937f667f8e34052fb8c3",
-      "bytes": 13584,
+      "sha256": "1ebe2b145534ef046e7594aff0e88c88b5ccd333a197527c2aa2f4906a8c508b",
+      "bytes": 14949,
       "headings": [
         "# Developing MCP Apps",
         "## Server side",
@@ -336,8 +389,8 @@
       "concepts": []
     },
     "native_swarm/SKILL.md": {
-      "sha256": "9193e18e748c351bfee97cabe95bd563f08dcde802670e37eb0b29c73d980032",
-      "bytes": 20850,
+      "sha256": "7d958ec8aea222825d0accb324f528d7c45cb426d3f73c4797c666cf45c0c237",
+      "bytes": 20946,
       "headings": [
         "# You are the swarm coordinator",
         "## Do not do the work",
@@ -354,8 +407,8 @@
       "concepts": []
     },
     "native_swarm_coordination/SKILL.md": {
-      "sha256": "8a71169b54d82d209f8408f3a1be580085f16b4fe0a892185ec3fb0e5a6ef14c",
-      "bytes": 24288,
+      "sha256": "2b00956eb5cb29ebeeed4da63ba3a619533ea8592ee3922edfcf7c7c492cb67b",
+      "bytes": 21433,
       "headings": [
         "# You are the swarm coordinator",
         "## Objective: finish sooner without losing quality",
@@ -363,6 +416,24 @@
         "## Start it",
         "## Keep it going",
         "## Finish and clean up",
+        "## The narrator",
+        "## The monitor",
+        "## Shape it",
+        "## Channels",
+        "## Addressing",
+        "## Waiting",
+        "## Things that will bite"
+      ],
+      "concepts": []
+    },
+    "native_swarm_sizing/SKILL.md": {
+      "sha256": "ee665e3eeb4ae9609061e43c920fee0c9f5f7f3ea040e072f9227af9a918befa",
+      "bytes": 21405,
+      "headings": [
+        "# You are the swarm coordinator",
+        "## Your part",
+        "## Start it",
+        "## Keep it going",
         "## The narrator",
         "## The monitor",
         "## Shape it",
@@ -402,12 +473,15 @@
       "concepts": []
     },
     "plugin/SKILL.md": {
-      "sha256": "61d4b73a11a2c14a88d909454f8fa435b6606b875d28b270b9267f7923866dfe",
-      "bytes": 17208,
+      "sha256": "494220012c9c91a1768e347b4add97b8b82db50da0c39445255d7a56969219e4",
+      "bytes": 22372,
       "headings": [
         "# Plugins",
         "## Quick Start",
         "## Step 0: Preflight and inventory",
+        "### macOS / Linux (unsandboxed `bash` + `curl` + `jq`)",
+        "### Windows (unsandboxed PowerShell)",
+        "### Strict terminal sandbox or unreachable localhost fallback",
         "## Step 1: Decide the kind",
         "## Step 2A: Lifecycle operations",
         "## Step 2B: Decide where the functionality belongs",
@@ -428,8 +502,8 @@
       ]
     },
     "run-workflow/SKILL.md": {
-      "sha256": "716c10c8e748157cba231a5879fabeb47ed257b286ffd1533244021d019f917f",
-      "bytes": 10481,
+      "sha256": "bde8cb6b380b00e08940211a08e7ac88e52ba22152f1bb1579a071287492bcc5",
+      "bytes": 10749,
       "headings": [
         "# Dynamic workflows with `run_workflow`",
         "## Steps",
@@ -496,6 +570,21 @@
         "## Screenshots for the timeline"
       ],
       "concepts": []
+    },
+    "theme/SKILL.md": {
+      "sha256": "e90138998692296fdd5e44d607ba4a76adf87f29650b8c10f0a0596bb9aa2c77",
+      "bytes": 7489,
+      "headings": [
+        "# Theme Plugins",
+        "## Bundle Layout & Preset Registration",
+        "## Theme Schema (`themes/<id>.json`)",
+        "## Wallpapers & Surface Rendering",
+        "## Guiding the User"
+      ],
+      "concepts": [
+        "generative_ui",
+        "plugin.json"
+      ]
     },
     "ui-plugin-navigation/SKILL.md": {
       "sha256": "b7ca882ae6c76c3f99566a54e4466dd50efcbbae901863f3f18767b63dccdfcf",
