@@ -457,7 +457,7 @@
           ? snap.activePeers.map((p) => p.hostKind).join(' · ')
           : 'Nessun peer attivo';
         const wsCount = snap.workspaces.length;
-        return el('section', { className: 'card' }, [
+        const children = [
           el('div', { className: 'card-header' }, [
             el('h2', { className: 'card-title' }, ['Stato Collegamento']),
             el('span', { className: 'card-meta' }, [`${wsCount} repo`])
@@ -468,7 +468,29 @@
             el('span', { className: 'badge' }, [`Attivi: ${snap.counts.inProgress}`]),
             el('span', { className: 'badge badge-ok' }, [`Chiusi: ${snap.counts.completed}`])
           ])
-        ]);
+        ];
+        if (snap.dashboardShare && snap.dashboardShare.localUrl) {
+          const shareRow = el('div', { className: 'kv-row' });
+          const makeCopyBtn = (label, url) => {
+            const b = el('button', { type: 'button', className: 'btn' }, [label]);
+            b.addEventListener('click', async () => {
+              try {
+                await navigator.clipboard.writeText(url);
+                b.textContent = 'Copiato';
+                setTimeout(() => { b.textContent = label; }, 1600);
+              } catch {
+                b.textContent = 'Usa --dashboard';
+              }
+            });
+            return b;
+          };
+          shareRow.appendChild(makeCopyBtn('Copia link PC', snap.dashboardShare.localUrl));
+          if (snap.dashboardShare.lanUrl) {
+            shareRow.appendChild(makeCopyBtn('Copia link Smartphone', snap.dashboardShare.lanUrl));
+          }
+          children.push(shareRow);
+        }
+        return el('section', { className: 'card' }, children);
       }
 
       function buildTaskCard(task) {

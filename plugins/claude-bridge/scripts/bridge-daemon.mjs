@@ -22,6 +22,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BridgeStore } from '../core/bridge-store.mjs';
 import { BOARD_SNAPSHOT_URI, createBridgeMcpHandler } from '../core/mcp-protocol.mjs';
+import { encodeQrMatrix } from '../core/qr-svg.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UI_PATH = resolve(__dirname, '..', 'ui', 'board.html');
@@ -215,6 +216,7 @@ const DASHBOARD_EXACT_PATHS = new Set([
   '/dashboard',
   '/api/dashboard/auth',
   '/api/dashboard/snapshot',
+  '/api/dashboard/share',
   '/api/dashboard/events'
 ]);
 
@@ -363,11 +365,36 @@ export async function startBridgeDaemon(options = {}) {
   let dashboardSseCount = 0;
   let actualPort = Number(options.port ?? 0);
 
+  let idleTimer = null;
+  let closed = false;
+  let lanHttpServer = null;
+  let lanActualPort = null;
+
+  const buildDashboardSharePayload = () => {
+    const localUrl = `http://127.0.0.1:${actualPort}/dashboard#token=${tokens.dashboard}`;
+    const lanAddresses = listPrivateLanIpv4Addresses();
+    const lanEnabled = Boolean(lanHttpServer && lanActualPort);
+    const lanUrl =
+      lanEnabled && lanAddresses.length > 0
+        ? `http://${lanAddresses[0]}:${lanActualPort}/dashboard#token=${tokens.dashboard}`
+        : null;
+    const targetUrl = lanUrl || localUrl;
+    return {
+      localUrl,
+      lanEnabled,
+      lanPort: lanEnabled ? lanActualPort : null,
+      lanUrl,
+      targetUrl,
+      qr: encodeQrMatrix(targetUrl)
+    };
+  };
+
   const mcpHandler = createBridgeMcpHandler({
     store,
     eventBus,
     wakeAntigravityFn,
     loadUiHtmlFn,
+    getDashboardShareFn: buildDashboardSharePayload,
     getDaemonStatusFn: () => ({
       pid: process.pid,
       port: actualPort,
@@ -375,11 +402,6 @@ export async function startBridgeDaemon(options = {}) {
       lsLeasePresent: Boolean(readLsLease(stateDir, leaseEnv))
     })
   });
-
-  let idleTimer = null;
-  let closed = false;
-  let lanHttpServer = null;
-  let lanActualPort = null;
 
   const daemonInfoPath = join(stateDir, 'daemon.json');
 
@@ -622,6 +644,11 @@ export async function startBridgeDaemon(options = {}) {
       } catch (err) {
         sendJson(res, 400, { error: err?.message || 'Snapshot unavailable.' }, securityHeaders());
       }
+      return;
+    }
+
+    if (route.path === '/api/dashboard/share') {
+      sendJson(res, 200, buildDashboardSharePayload(), securityHeaders());
       return;
     }
 

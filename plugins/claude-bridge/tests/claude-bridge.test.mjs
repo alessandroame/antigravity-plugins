@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BridgeStore } from '../core/bridge-store.mjs';
+import { encodeQrMatrix } from '../core/qr-svg.mjs';
 import {
   BridgeCircuitBreakerError,
   MAX_CORRELATION_DEPTH,
@@ -1226,6 +1227,63 @@ describe('claude-bridge web dashboard v1 (read-only, browser-safe)', () => {
       });
       assert.equal(disabled.status, 200);
       assert.equal(JSON.parse(disabled.text).enabled, false);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it('generates valid QR matrices and serves /api/dashboard/share only to authenticated sessions', async () => {
+    const sampleUrl = `http://192.168.1.13:8765/dashboard#token=${'a'.repeat(64)}`;
+    const qr = encodeQrMatrix(sampleUrl);
+    assert.ok(qr.version >= 5 && qr.version <= 10);
+    assert.equal(qr.size, qr.version * 4 + 17);
+    assert.equal(qr.matrix.length, qr.size);
+    // Top-left 7x7 finder pattern outer border must be dark (1)
+    assert.equal(qr.matrix[0][0], 1);
+    assert.equal(qr.matrix[0][6], 1);
+    assert.equal(qr.matrix[6][0], 1);
+    assert.equal(qr.matrix[3][3], 1);
+    assert.equal(qr.matrix[1][1], 0);
+
+    // V7+ alignment patterns on row/col 6 must not be skipped by timing patterns
+    const qrV7 = encodeQrMatrix(`http://192.168.1.13:8765/dashboard?x=${'b'.repeat(145)}`);
+    assert.ok(qrV7.version >= 7);
+    assert.equal(qrV7.matrix[6][22], 1);
+    assert.equal(qrV7.matrix[6][21], 0);
+    assert.equal(qrV7.matrix[22][6], 1);
+    assert.equal(qrV7.matrix[21][6], 0);
+
+    const stateDir = makeTempDir('cb-dash-share-');
+    const daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 60000, env: {} });
+    const port = daemon.port;
+    try {
+      const unauth = await rawHttp(port, {
+        path: '/api/dashboard/share',
+        headers: { Host: `127.0.0.1:${port}` }
+      });
+      assert.equal(unauth.status, 401);
+
+      const login = await rawHttp(port, {
+        method: 'POST',
+        path: '/api/dashboard/auth',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Origin: `http://127.0.0.1:${port}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ token: daemon.dashboardToken })
+      });
+      assert.equal(login.status, 200);
+      const cookie = login.headers['set-cookie'][0].split(';')[0];
+
+      const share = await rawHttp(port, {
+        path: '/api/dashboard/share',
+        headers: { Host: `127.0.0.1:${port}`, Cookie: cookie }
+      });
+      assert.equal(share.status, 200);
+      const payload = JSON.parse(share.text);
+      assert.ok(payload.localUrl.includes(`#token=${daemon.dashboardToken}`));
+      assert.equal(payload.qr.size, payload.qr.matrix.length);
     } finally {
       await daemon.close();
     }

@@ -170,9 +170,8 @@
 
     .banner {
       display: none;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
+      flex-direction: column;
+      gap: 10px;
       padding: 12px 14px;
       border-radius: var(--radius);
       border: 1px solid var(--warn);
@@ -180,11 +179,73 @@
       font-size: 13px;
     }
 
-    .banner.visible { display: flex; flex-wrap: wrap; }
+    .banner.visible { display: flex; }
     .banner.danger {
       border-color: var(--danger);
       background: color-mix(in srgb, var(--danger) 12%, var(--surface));
     }
+
+    .auth-form {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .token-input {
+      flex: 1;
+      min-width: 180px;
+      min-height: 48px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+
+    .qr-btn {
+      display: none;
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .qr-btn.visible { display: inline-flex; align-items: center; }
+
+    .qr-frame {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+    }
+
+    .qr-canvas {
+      background: #ffffff;
+      padding: 14px;
+      border-radius: 10px;
+      display: inline-flex;
+      border: 1px solid var(--border);
+    }
+
+    .qr-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      width: 100%;
+    }
+
+    .qr-actions .action-btn { flex: 1; }
 
     .mobile-tabs {
       display: flex;
@@ -505,6 +566,7 @@
           <span class="pill" id="sseBadge"><span class="dot"></span><span id="sseText">AVVIO</span></span>
           <span class="pill" id="peerAgyBadge">Antigravity: --</span>
           <span class="pill" id="peerClaudeBadge">Claude: --</span>
+          <button type="button" class="qr-btn" id="openQrBtn">QR Smartphone</button>
         </div>
       </div>
       <div class="kpi-strip" aria-label="Contatori incarichi">
@@ -517,7 +579,11 @@
 
     <div class="banner" id="authBanner" role="status">
       <span id="authBannerText">Sessione dashboard non attiva.</span>
-      <button type="button" class="action-btn" id="reconnectBtn">Riconnetti</button>
+      <div class="auth-form">
+        <input type="password" class="token-input" id="tokenInput" placeholder="Incolla token o link completo..." autocomplete="off" aria-label="Token di accesso dashboard" />
+        <button type="button" class="action-btn" id="loginTokenBtn">Accedi</button>
+        <button type="button" class="action-btn" id="reconnectBtn">Riconnetti</button>
+      </div>
     </div>
 
     <nav class="mobile-tabs" role="tablist" aria-label="Sezioni monitor">
@@ -562,6 +628,25 @@
         <button type="button" class="action-btn" id="closeDetailBtn" aria-label="Chiudi dettaglio">Chiudi</button>
       </div>
       <div class="detail-body" id="detailBody"></div>
+    </div>
+  </div>
+
+  <div class="detail-overlay" id="qrOverlay" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
+    <div class="detail-card">
+      <div class="panel-header">
+        <h2 id="qrTitle">Apri da Smartphone (QR Code)</h2>
+        <button type="button" class="action-btn" id="closeQrBtn" aria-label="Chiudi QR">Chiudi</button>
+      </div>
+      <div class="detail-body">
+        <div class="qr-frame">
+          <div class="qr-canvas" id="qrCanvas" aria-label="Codice QR accesso dashboard"></div>
+          <div class="daemon-meta" id="qrHint">Inquadra il codice con la fotocamera dello smartphone (stesso Wi-Fi).</div>
+          <pre class="code-box" id="qrUrlBox"></pre>
+          <div class="qr-actions">
+            <button type="button" class="action-btn" id="copyQrUrlBtn">Copia link</button>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -633,6 +718,85 @@
 
       function hideBanner() {
         el('authBanner').className = 'banner';
+      }
+
+      function extractTokenFromInput(raw) {
+        const text = String(raw || '').trim();
+        const hashMatch = /token=([0-9a-fA-F]{32,})/.exec(text);
+        if (hashMatch) return hashMatch[1];
+        const rawMatch = /^([0-9a-fA-F]{32,})$/.exec(text);
+        return rawMatch ? rawMatch[1] : '';
+      }
+
+      function renderQrSvg(qr) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const quiet = 4;
+        const size = qr.size;
+        const total = size + quiet * 2;
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+        svg.setAttribute('width', '220');
+        svg.setAttribute('height', '220');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', 'QR Code dashboard Claude Bridge');
+
+        const bg = document.createElementNS(ns, 'rect');
+        bg.setAttribute('width', String(total));
+        bg.setAttribute('height', String(total));
+        bg.setAttribute('fill', '#ffffff');
+        svg.appendChild(bg);
+
+        for (let r = 0; r < size; r++) {
+          for (let c = 0; c < size; c++) {
+            if (qr.matrix[r][c]) {
+              const rect = document.createElementNS(ns, 'rect');
+              rect.setAttribute('x', String(c + quiet));
+              rect.setAttribute('y', String(r + quiet));
+              rect.setAttribute('width', '1');
+              rect.setAttribute('height', '1');
+              rect.setAttribute('fill', '#000000');
+              svg.appendChild(rect);
+            }
+          }
+        }
+        return svg;
+      }
+
+      let lastSharedUrl = '';
+
+      async function openQrModal() {
+        const overlay = el('qrOverlay');
+        const canvas = el('qrCanvas');
+        clearNode(canvas);
+        canvas.appendChild(createEl('div', 'empty', 'Generazione QR...'));
+        el('qrUrlBox').textContent = '';
+        overlay.classList.add('open');
+
+        try {
+          const res = await fetch('/api/dashboard/share', { credentials: 'same-origin' });
+          if (!res.ok) {
+            clearNode(canvas);
+            canvas.appendChild(createEl('div', 'empty', `Accesso richiesto (HTTP ${res.status}).`));
+            return;
+          }
+          const data = await res.json();
+          lastSharedUrl = data.targetUrl || data.localUrl || '';
+          clearNode(canvas);
+          if (data.qr && Array.isArray(data.qr.matrix)) {
+            canvas.appendChild(renderQrSvg(data.qr));
+          }
+          el('qrHint').textContent = data.lanEnabled && data.lanUrl
+            ? 'Inquadra con la fotocamera dello smartphone (collegato allo stesso Wi-Fi del PC).'
+            : 'Accesso LAN non attivo: il QR apre solo in locale. Per lo smartphone attiva --dashboard --lan.';
+          el('qrUrlBox').textContent = lastSharedUrl;
+        } catch {
+          clearNode(canvas);
+          canvas.appendChild(createEl('div', 'empty', 'Impossibile generare il codice QR.'));
+        }
+      }
+
+      function closeQrModal() {
+        el('qrOverlay').classList.remove('open');
       }
 
       function classifyEventTone(ev) {
@@ -955,6 +1119,7 @@
         if (snapRes.ok) {
           const snap = await snapRes.json();
           hideBanner();
+          el('openQrBtn').classList.add('visible');
           renderSnapshot(snap);
           connectSse();
         }
@@ -975,10 +1140,57 @@
       el('detailOverlay').addEventListener('click', (e) => {
         if (e.target === el('detailOverlay')) closeDetail();
       });
+      el('openQrBtn').addEventListener('click', () => {
+        openQrModal().catch(() => {});
+      });
+      el('closeQrBtn').addEventListener('click', closeQrModal);
+      el('qrOverlay').addEventListener('click', (e) => {
+        if (e.target === el('qrOverlay')) closeQrModal();
+      });
+      el('copyQrUrlBtn').addEventListener('click', async () => {
+        if (!lastSharedUrl) return;
+        const btn = el('copyQrUrlBtn');
+        try {
+          await navigator.clipboard.writeText(lastSharedUrl);
+          btn.textContent = 'Link copiato';
+          setTimeout(() => { btn.textContent = 'Copia link'; }, 1800);
+        } catch {
+          btn.textContent = 'Seleziona e copia sopra';
+        }
+      });
+      el('loginTokenBtn').addEventListener('click', async () => {
+        const input = el('tokenInput');
+        const token = extractTokenFromInput(input.value);
+        if (!token) {
+          showBanner('Incolla il token (64 caratteri) oppure l\'intero URL con #token=...', true);
+          return;
+        }
+        input.value = '';
+        const authRes = await fetch('/api/dashboard/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ token })
+        });
+        if (!authRes.ok) {
+          showBanner('Token non valido. Copia il link dal pannello Antigravity o da --dashboard --lan.', true);
+          return;
+        }
+        bootstrap().catch(() => {});
+      });
+      el('tokenInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') el('loginTokenBtn').click();
+      });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') closeDetail();
+        if (e.key === 'Escape') {
+          closeDetail();
+          closeQrModal();
+        }
       });
       el('reconnectBtn').addEventListener('click', () => {
+        bootstrap().catch(() => {});
+      });
+      window.addEventListener('hashchange', () => {
         bootstrap().catch(() => {});
       });
 

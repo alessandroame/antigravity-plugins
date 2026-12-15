@@ -70,6 +70,7 @@ export function createBridgeMcpHandler(deps) {
     wakeAntigravityFn = null,
     loadUiHtmlFn = () => DEFAULT_FALLBACK_HTML,
     getDaemonStatusFn = () => ({}),
+    getDashboardShareFn = null,
     defaultPeerKind = 'antigravity'
   } = deps;
 
@@ -382,7 +383,10 @@ export function createBridgeMcpHandler(deps) {
     if (name === 'open_bridge_board' || name === 'bridge_status') {
       const snapshot = {
         ...store.getBoardSnapshot({ workspaceRoot: args.workspaceRoot || null }),
-        daemon: getDaemonStatusFn()
+        daemon: getDaemonStatusFn(),
+        ...(name === 'open_bridge_board' && activePeerKind === 'antigravity' && typeof getDashboardShareFn === 'function'
+          ? { dashboardShare: getDashboardShareFn() }
+          : {})
       };
       return buildToolResponse(snapshot);
     }
