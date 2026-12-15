@@ -159,11 +159,11 @@ export function createClaudeCliWakeup({
     ];
 
     const promptText =
-      `[claude-bridge auto-wakeup read-only] Hai ricevuto un incarico di sola analisi (taskId: ${task.taskId}, capability: ${task.capability}) ` +
+      `[claude-bridge auto-wakeup read-only] Hai ricevuto un incarico di sola analisi (capability: ${task.capability}) ` +
       `sul workspace autorizzato ${task.workspaceRoot}. ` +
       `Esegui UN solo bridge_claim_task(workspaceRoot: "${task.workspaceRoot}", waitSeconds: 0), ` +
-      `lavora esclusivamente in lettura entro allowedFiles senza uscire dal perimetro, ` +
-      `e consegna sempre il risultato con bridge_submit_result(taskId: "${task.taskId}", ...).`;
+      `lavora esclusivamente in lettura entro gli allowedFiles dell'incarico reclamato senza uscire dal perimetro, ` +
+      `e consegna sempre il risultato con bridge_submit_result usando il taskId restituito da bridge_claim_task.`;
 
     let child;
     try {
