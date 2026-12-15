@@ -37,7 +37,10 @@ const EVENT_UI_KIND_MAP = Object.freeze({
   LOCK_RELEASED: 'LOCK_RELEASED',
   LOCK_EXPIRED: 'LOCK_EXPIRED',
   SESSION_PAUSED: 'SESSION_PAUSED',
-  SESSION_RESUMED: 'SESSION_RESUMED'
+  SESSION_RESUMED: 'SESSION_RESUMED',
+  CHAT_PROMPT_SENT: 'CHAT_PROMPT_SENT',
+  WEB_CHAT_PAUSED: 'WEB_CHAT_PAUSED',
+  WEB_CHAT_RESUMED: 'WEB_CHAT_RESUMED'
 });
 
 function truncateText(value, maxLen = 240) {
@@ -92,6 +95,16 @@ function sanitizeEventPayload(kind, rawPayload) {
     case 'SESSION_RESUMED':
       return {
         sessionActive: Boolean(src.sessionActive)
+      };
+    case 'CHAT_PROMPT_SENT':
+      return {
+        capability: truncateText(String(src.capability || ''), 64),
+        targetPeer: truncateText(String(src.targetPeer || ''), 48)
+      };
+    case 'WEB_CHAT_PAUSED':
+    case 'WEB_CHAT_RESUMED':
+      return {
+        webChatEnabled: Boolean(src.webChatEnabled)
       };
     default:
       return {};
@@ -167,6 +180,7 @@ export class BridgeStore {
         blind_mode INTEGER NOT NULL DEFAULT 1,
         goal TEXT NOT NULL,
         test_command TEXT NOT NULL DEFAULT '',
+        origin TEXT NOT NULL DEFAULT 'peer',
         created_at_ms INTEGER NOT NULL,
         updated_at_ms INTEGER NOT NULL,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
@@ -224,6 +238,7 @@ export class BridgeStore {
       );
 
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('collaboration_active', '1');
+      INSERT OR IGNORE INTO session_meta (key, value) VALUES ('web_chat_enabled', '1');
       CREATE INDEX IF NOT EXISTS idx_tasks_queue ON tasks(target_peer, status, created_at_ms);
       CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at_ms DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at_ms DESC);
@@ -239,6 +254,10 @@ export class BridgeStore {
     if (!taskCols.has('max_attempts')) {
       this.db.exec('ALTER TABLE tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3');
     }
+    if (!taskCols.has('origin')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'peer'");
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_origin ON tasks(origin, status, created_at_ms)');
   }
 
   /**
@@ -419,6 +438,43 @@ export class BridgeStore {
       .prepare("SELECT value FROM session_meta WHERE key = 'collaboration_active'")
       .get();
     return row ? row.value === '1' : true;
+  }
+
+  setWebChatEnabled(enabled, senderPeer = 'system', nowMs = Date.now()) {
+    const next = Boolean(enabled);
+    this.db
+      .prepare(
+        `INSERT INTO session_meta (key, value) VALUES ('web_chat_enabled', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(next ? '1' : '0');
+    this.db
+      .prepare(
+        `INSERT INTO audit_events (event_id, task_id, workspace_id, sender_peer, kind, payload_json, created_at_ms)
+         VALUES (?, NULL, NULL, ?, ?, ?, ?)`
+      )
+      .run(
+        randomUUID(),
+        String(senderPeer || 'system'),
+        next ? 'WEB_CHAT_RESUMED' : 'WEB_CHAT_PAUSED',
+        JSON.stringify({ webChatEnabled: next }),
+        nowMs
+      );
+    return next;
+  }
+
+  isWebChatEnabled() {
+    const row = this.db
+      .prepare("SELECT value FROM session_meta WHERE key = 'web_chat_enabled'")
+      .get();
+    return row ? row.value === '1' : true;
+  }
+
+  countActiveWebTasks() {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE origin = 'human-web' AND status IN ('QUEUED', 'IN_PROGRESS')")
+      .get();
+    return Number(row?.cnt || 0);
   }
 
   /**
@@ -627,6 +683,7 @@ export class BridgeStore {
 
     const taskId = input.taskId || `task-${randomUUID().slice(0, 12)}`;
     const maxAttempts = Math.max(1, Number(input.maxAttempts) || this.maxAttempts);
+    const origin = input.origin === 'human-web' ? 'human-web' : 'peer';
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -635,9 +692,9 @@ export class BridgeStore {
           `INSERT INTO tasks (
              task_id, workspace_id, parent_task_id, capability, correlation_depth,
              author_peer, target_peer, reviewer_peer, claimed_by, claim_expires_ms,
-             attempts, max_attempts, round, status, blind_mode, goal, test_command,
+             attempts, max_attempts, round, status, blind_mode, goal, test_command, origin,
              created_at_ms, updated_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, 'QUEUED', ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, 'QUEUED', ?, ?, ?, ?, ?, ?)`
         )
         .run(
           taskId,
@@ -653,6 +710,7 @@ export class BridgeStore {
           route.blindMode ? 1 : 0,
           sanitized.goal,
           sanitized.testCommand,
+          origin,
           nowMs,
           nowMs
         );
@@ -1039,6 +1097,7 @@ export class BridgeStore {
       blindMode,
       goal: row.goal,
       testCommand: row.test_command || '',
+      origin: row.origin || 'peer',
       createdAtMs: row.created_at_ms,
       updatedAtMs: row.updated_at_ms,
       contract: {
@@ -1361,7 +1420,83 @@ export class BridgeStore {
   }
 
   /**
-   * Returns a read-only dashboard snapshot combining board state and sanitized timeline events.
+   * Projects tasks into a chronological chat thread view (zero duplicate table).
+   */
+  listChatThread(options = {}) {
+    const limit = Math.min(Math.max(Number(options.limit) || 40, 1), 100);
+    let filterWorkspaceId = null;
+    if (options.workspaceRoot) {
+      const fence = assertWorkspaceAllowed(options.workspaceRoot, this.listWorkspaces(), {
+        execGitFn: this.execGitFn
+      });
+      filterWorkspaceId = fence.matchedWorkspace.workspaceId;
+    }
+
+    const rows = filterWorkspaceId
+      ? this.db
+          .prepare(
+            `SELECT t.task_id, t.origin, t.capability, t.author_peer, t.target_peer, t.status,
+                    t.goal, t.created_at_ms, t.updated_at_ms,
+                    c.verdict, c.summary, c.findings_json, w.canonical_root
+             FROM tasks t
+             JOIN contracts c ON c.task_id = t.task_id
+             JOIN workspaces w ON w.workspace_id = t.workspace_id
+             WHERE t.workspace_id = ?
+             ORDER BY t.created_at_ms DESC
+             LIMIT ?`
+          )
+          .all(filterWorkspaceId, limit)
+      : this.db
+          .prepare(
+            `SELECT t.task_id, t.origin, t.capability, t.author_peer, t.target_peer, t.status,
+                    t.goal, t.created_at_ms, t.updated_at_ms,
+                    c.verdict, c.summary, c.findings_json, w.canonical_root
+             FROM tasks t
+             JOIN contracts c ON c.task_id = t.task_id
+             JOIN workspaces w ON w.workspace_id = t.workspace_id
+             ORDER BY t.created_at_ms DESC
+             LIMIT ?`
+          )
+          .all(limit);
+
+    return rows.reverse().map((row) => {
+      const findings = parseJsonColumn(row.findings_json, []);
+      return {
+        taskId: row.task_id,
+        origin: row.origin || 'peer',
+        workspaceRoot: row.canonical_root,
+        capability: row.capability,
+        authorPeer: row.author_peer,
+        targetPeer: row.target_peer,
+        status: row.status,
+        goal: truncateText(row.goal, 4000),
+        verdict: row.verdict || null,
+        summary: truncateText(row.summary || '', 4000),
+        findingsCount: Array.isArray(findings) ? findings.length : 0,
+        createdAtMs: row.created_at_ms,
+        updatedAtMs: row.updated_at_ms
+      };
+    });
+  }
+
+  recordChatPromptAudit({ taskId, workspaceId, senderPeer = 'human-web', capability = '', targetPeer = 'antigravity', nowMs = Date.now() }) {
+    this.db
+      .prepare(
+        `INSERT INTO audit_events (event_id, task_id, workspace_id, sender_peer, kind, payload_json, created_at_ms)
+         VALUES (?, ?, ?, ?, 'CHAT_PROMPT_SENT', ?, ?)`
+      )
+      .run(
+        randomUUID(),
+        taskId || null,
+        workspaceId || null,
+        String(senderPeer || 'human-web'),
+        JSON.stringify({ capability, targetPeer }),
+        nowMs
+      );
+  }
+
+  /**
+   * Returns a read-only dashboard snapshot combining board state, chat thread, and sanitized timeline events.
    */
   getDashboardFeed(options = {}) {
     const nowMs = options.nowMs ?? Date.now();
@@ -1374,8 +1509,15 @@ export class BridgeStore {
       limit: options.limitEvents ?? 60,
       sinceMs: options.sinceMs ?? 0
     });
+    const chatThread = this.listChatThread({
+      workspaceRoot: options.workspaceRoot || null,
+      limit: options.limitChat ?? 40
+    });
     return {
       ...snapshot,
+      webChatEnabled: this.isWebChatEnabled(),
+      activeWebTasksCount: this.countActiveWebTasks(),
+      chatThread,
       events,
       generatedAtMs: nowMs
     };

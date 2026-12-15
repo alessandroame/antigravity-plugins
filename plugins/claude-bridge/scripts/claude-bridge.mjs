@@ -304,6 +304,8 @@ function parseCliArgs(argv) {
     lan: false,
     lanOff: false,
     lanPort: 8765,
+    chatOff: false,
+    chatOn: false,
     waitTask: '',
     timeoutSeconds: 180,
     stopDaemon: false,
@@ -328,6 +330,8 @@ function parseCliArgs(argv) {
     else if (arg === '--dashboard') opts.dashboard = true;
     else if (arg === '--lan') opts.lan = true;
     else if (arg === '--lan-off') opts.lanOff = true;
+    else if (arg === '--chat-off') opts.chatOff = true;
+    else if (arg === '--chat-on') opts.chatOn = true;
     else if (arg === '--lan-port' && argv[i + 1]) {
       const p = Number(argv[++i]);
       if (Number.isInteger(p) && p >= 0 && p <= 65535) opts.lanPort = p;
@@ -511,6 +515,37 @@ async function runCli(argv) {
             2
           )
         : `Configurazione Claude Desktop aggiornata: ${targetConfigPath}${backupPath ? ` (backup: ${backupPath})` : ''}${codeTabRegistered ? ' · Scheda Code (--scope user): registrata' : ''}`
+    );
+    return;
+  }
+
+  if (opts.chatOff || opts.chatOn) {
+    const daemon = await queryDaemonHealth(stateDir);
+    if (!daemon.running || !daemon.info?.endpoint) {
+      const store = new BridgeStore({ dbPath });
+      try {
+        store.setWebChatEnabled(Boolean(opts.chatOn), 'cli-admin');
+      } finally {
+        store.close();
+      }
+      console.log(opts.json ? JSON.stringify({ ok: true, webChatEnabled: Boolean(opts.chatOn), daemonRunning: false }) : `Chat web ${opts.chatOn ? 'riattivata' : 'disabilitata'} su SQLite.`);
+      return;
+    }
+    const agyToken = ensureBridgeToken(stateDir, 'antigravity');
+    const res = await fetch(daemon.info.endpoint.replace(/\/mcp$/, '/admin/web-chat'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${agyToken}`
+      },
+      body: JSON.stringify({ enabled: Boolean(opts.chatOn) }),
+      signal: AbortSignal.timeout(3000)
+    });
+    const out = await res.json().catch(() => ({ ok: res.ok, webChatEnabled: Boolean(opts.chatOn) }));
+    console.log(
+      opts.json
+        ? JSON.stringify(out, null, 2)
+        : `Chat web ${out.webChatEnabled ? 'attiva' : 'disabilitata (kill switch)'}.`
     );
     return;
   }

@@ -247,6 +247,157 @@
 
     .qr-actions .action-btn { flex: 1; }
 
+    .chat-list {
+      padding: 10px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .chat-bubble {
+      max-width: 90%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      align-self: flex-start;
+    }
+
+    .chat-bubble.user {
+      align-self: flex-end;
+      background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    }
+
+    .chat-bubble.agent-ok {
+      border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+    }
+
+    .chat-bubble.agent-warn {
+      border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+    }
+
+    .chat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .chat-text {
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .chat-composer {
+      border-top: 1px solid var(--border);
+      padding: 10px 12px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .composer-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .composer-select {
+      flex: 1;
+      min-width: 130px;
+      min-height: 44px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 12px;
+    }
+
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+
+    .composer-input {
+      flex: 1;
+      min-height: 48px;
+      max-height: 120px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      resize: vertical;
+    }
+
+    .send-btn {
+      min-height: 48px;
+      min-width: 78px;
+      padding: 0 16px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .send-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .composer-status {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 16px;
+    }
+
+    .composer-status.err { color: var(--danger); }
+
+    .desktop-subtabs {
+      display: none;
+      gap: 6px;
+    }
+
+    .subtab-btn {
+      min-height: 36px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .subtab-btn[aria-selected="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
     .mobile-tabs {
       display: flex;
       gap: 8px;
@@ -545,7 +696,10 @@
 
     @media (min-width: 960px) {
       .mobile-tabs { display: none; }
-      .panel-hidden-mobile { display: flex; }
+      .desktop-subtabs { display: flex; }
+      .panel-chat { display: flex !important; }
+      .panel-side-visible { display: flex !important; }
+      .panel-side-hidden { display: none !important; }
       .workspace-grid {
         grid-template-columns: 1.15fr 1fr;
         align-items: stretch;
@@ -587,14 +741,44 @@
     </div>
 
     <nav class="mobile-tabs" role="tablist" aria-label="Sezioni monitor">
-      <button type="button" class="tab-btn" id="tabTimeline" role="tab" aria-selected="true" aria-controls="panelTimeline">Diario comunicazioni</button>
+      <button type="button" class="tab-btn" id="tabChat" role="tab" aria-selected="true" aria-controls="panelChat">Chat</button>
+      <button type="button" class="tab-btn" id="tabTimeline" role="tab" aria-selected="false" aria-controls="panelTimeline">Diario</button>
       <button type="button" class="tab-btn" id="tabTasks" role="tab" aria-selected="false" aria-controls="panelTasks">Incarichi</button>
     </nav>
 
     <main class="workspace-grid">
-      <section class="panel" id="panelTimeline" aria-label="Diario comunicazioni">
+      <section class="panel panel-chat" id="panelChat" aria-label="Chat collaborativa">
+        <div class="panel-header">
+          <h2>Chat (solo analisi -> Antigravity)</h2>
+          <span class="daemon-meta" id="chatCount">0 scambi</span>
+        </div>
+        <div class="chat-list" id="chatList">
+          <div class="empty">Nessun messaggio ancora. Scrivi sotto per inviare una richiesta di analisi ad Antigravity.</div>
+        </div>
+        <form class="chat-composer" id="chatForm">
+          <div class="composer-controls">
+            <select class="composer-select" id="chatWorkspace" aria-label="Workspace autorizzato"></select>
+            <select class="composer-select" id="chatCapability" aria-label="Tipo di analisi">
+              <option value="repo_scan_1m">Analisi repository (repo_scan_1m)</option>
+              <option value="plan_stress_test">Verifica piano (plan_stress_test)</option>
+              <option value="browser_ui_probe">Verifica interfaccia (browser_ui_probe)</option>
+            </select>
+          </div>
+          <div class="composer-row">
+            <textarea class="composer-input" id="chatInput" rows="2" maxlength="4000" placeholder="Scrivi una richiesta di analisi per Antigravity..."></textarea>
+            <button type="submit" class="send-btn" id="chatSendBtn">Invia</button>
+          </div>
+          <div class="composer-status" id="chatStatus" role="status"></div>
+        </form>
+      </section>
+
+      <section class="panel panel-hidden-mobile panel-side-visible" id="panelTimeline" aria-label="Diario comunicazioni">
         <div class="panel-header">
           <h2>Diario comunicazioni live</h2>
+          <div class="desktop-subtabs" role="tablist" aria-label="Vista laterale">
+            <button type="button" class="subtab-btn" data-side="timeline" aria-selected="true">Diario</button>
+            <button type="button" class="subtab-btn" data-side="tasks" aria-selected="false">Incarichi</button>
+          </div>
           <span class="daemon-meta" id="eventsCount">0 eventi</span>
         </div>
         <div class="panel-body" id="timelineList">
@@ -602,9 +786,13 @@
         </div>
       </section>
 
-      <section class="panel panel-hidden-mobile" id="panelTasks" aria-label="Elenco incarichi">
+      <section class="panel panel-hidden-mobile panel-side-hidden" id="panelTasks" aria-label="Elenco incarichi">
         <div class="panel-header">
           <h2>Incarichi e stato</h2>
+          <div class="desktop-subtabs" role="tablist" aria-label="Vista laterale">
+            <button type="button" class="subtab-btn" data-side="timeline" aria-selected="false">Diario</button>
+            <button type="button" class="subtab-btn" data-side="tasks" aria-selected="true">Incarichi</button>
+          </div>
           <span class="daemon-meta" id="workspacesMeta">0 workspace</span>
         </div>
         <div class="filter-row" role="group" aria-label="Filtro stato incarichi">
@@ -656,7 +844,10 @@
         snapshot: null,
         taskFilter: 'ALL',
         selectedTaskId: null,
-        mobileTab: 'timeline',
+        mobileTab: 'chat',
+        desktopSideTab: 'timeline',
+        csrfToken: '',
+        sendingChat: false,
         eventSource: null
       };
 
@@ -675,7 +866,10 @@
         LOCK_RELEASED: 'Lock rilasciato',
         LOCK_EXPIRED: 'Lock scaduto',
         SESSION_PAUSED: 'Sessione in pausa',
-        SESSION_RESUMED: 'Sessione ripresa'
+        SESSION_RESUMED: 'Sessione ripresa',
+        CHAT_PROMPT_SENT: 'Messaggio inviato da Chat Web',
+        WEB_CHAT_PAUSED: 'Chat Web disabilitata',
+        WEB_CHAT_RESUMED: 'Chat Web riattivata'
       };
 
       function clearNode(node) {
@@ -969,9 +1163,95 @@
         }
       }
 
+      function renderChat(snap) {
+        const list = el('chatList');
+        const thread = Array.isArray(snap.chatThread) ? snap.chatThread : [];
+        el('chatCount').textContent = `${thread.length} scambi`;
+
+        // Sync workspace select preserving user choice
+        const wsSelect = el('chatWorkspace');
+        const workspaces = Array.isArray(snap.workspaces) ? snap.workspaces : [];
+        const prevWs = wsSelect.value;
+        clearNode(wsSelect);
+        for (const ws of workspaces) {
+          const opt = document.createElement('option');
+          opt.value = ws.canonicalRoot;
+          opt.textContent = ws.label || ws.canonicalRoot;
+          wsSelect.appendChild(opt);
+        }
+        if (prevWs && workspaces.some((w) => w.canonicalRoot === prevWs)) {
+          wsSelect.value = prevWs;
+        }
+
+        const chatEnabled = snap.webChatEnabled !== false;
+        const activeWeb = Number(snap.activeWebTasksCount || 0);
+        el('chatInput').disabled = !chatEnabled || state.sendingChat;
+        el('chatSendBtn').disabled = !chatEnabled || state.sendingChat || workspaces.length === 0;
+        if (!chatEnabled) {
+          el('chatStatus').textContent = 'Chat web disabilitata (kill switch attivo sul PC).';
+          el('chatStatus').className = 'composer-status err';
+        } else if (!state.sendingChat && el('chatStatus').className.includes('err') && el('chatStatus').textContent.includes('kill switch')) {
+          el('chatStatus').textContent = '';
+          el('chatStatus').className = 'composer-status';
+        } else if (!state.sendingChat && activeWeb > 0) {
+          el('chatStatus').textContent = `Richieste chat attive: ${activeWeb}/3`;
+          el('chatStatus').className = 'composer-status';
+        }
+
+        clearNode(list);
+        if (thread.length === 0) {
+          list.appendChild(createEl('div', 'empty', 'Nessun messaggio ancora. Scrivi sotto per inviare una richiesta di analisi ad Antigravity.'));
+          return;
+        }
+
+        for (const item of thread) {
+          const isHuman = item.origin === 'human-web';
+          const reqBubble = createEl('article', `chat-bubble${isHuman ? ' user' : ''}`);
+          const reqHead = createEl('div', 'chat-head');
+          const senderLabel = isHuman ? 'Tu (Chat Web)' : `${item.authorPeer} -> ${item.targetPeer}`;
+          reqHead.appendChild(createEl('strong', '', senderLabel));
+          reqHead.appendChild(createEl('span', '', `${item.capability} · ${formatTime(item.createdAtMs)}`));
+          reqBubble.appendChild(reqHead);
+          reqBubble.appendChild(createEl('div', 'chat-text', item.goal));
+
+          const reqFoot = createEl('div', 'event-meta');
+          const detailBtn = createEl('button', 'task-link-btn', item.taskId);
+          detailBtn.type = 'button';
+          detailBtn.addEventListener('click', () => openTaskDetail(item.taskId));
+          reqFoot.appendChild(detailBtn);
+          if (!item.summary) {
+            reqFoot.appendChild(createEl('span', '', `Stato: ${item.status}`));
+          }
+          reqBubble.appendChild(reqFoot);
+          list.appendChild(reqBubble);
+
+          if (item.summary || item.verdict) {
+            const toneClass =
+              item.verdict === 'RICHIEDE_FIX' || item.verdict === 'CONFLITTO_SOGLIE'
+                ? ' agent-warn'
+                : ' agent-ok';
+            const repBubble = createEl('article', `chat-bubble${toneClass}`);
+            const repHead = createEl('div', 'chat-head');
+            repHead.appendChild(createEl('strong', '', `${item.targetPeer} · ${item.verdict || item.status}`));
+            repHead.appendChild(createEl('span', '', formatTime(item.updatedAtMs)));
+            repBubble.appendChild(repHead);
+            repBubble.appendChild(createEl('div', 'chat-text', item.summary || `Completato (${item.verdict || item.status})`));
+            if (item.findingsCount > 0) {
+              const moreBtn = createEl('button', 'task-link-btn', `Apri ${item.findingsCount} rilievi`);
+              moreBtn.type = 'button';
+              moreBtn.addEventListener('click', () => openTaskDetail(item.taskId));
+              repBubble.appendChild(moreBtn);
+            }
+            list.appendChild(repBubble);
+          }
+        }
+        list.scrollTop = list.scrollHeight;
+      }
+
       function renderSnapshot(snap) {
         state.snapshot = snap;
         renderHeader(snap);
+        renderChat(snap);
         renderTimeline(snap);
         renderTasks(snap);
       }
@@ -1108,6 +1388,14 @@
             showBanner('Token dashboard non valido o scaduto. Rigenera il link con: node plugins/claude-bridge/scripts/claude-bridge.mjs --dashboard', true);
             return;
           }
+          const authData = await authRes.json().catch(() => ({}));
+          if (authData && authData.csrfToken) state.csrfToken = authData.csrfToken;
+        }
+
+        const sessRes = await fetch('/api/dashboard/session', { credentials: 'same-origin' });
+        if (sessRes.ok) {
+          const sessData = await sessRes.json().catch(() => ({}));
+          if (sessData && sessData.csrfToken) state.csrfToken = sessData.csrfToken;
         }
 
         const snapRes = await fetch('/api/dashboard/snapshot', { credentials: 'same-origin' });
@@ -1127,15 +1415,98 @@
 
       function setMobileTab(tab) {
         state.mobileTab = tab;
+        const isChat = tab === 'chat';
         const isTimeline = tab === 'timeline';
+        const isTasks = tab === 'tasks';
+        el('tabChat').setAttribute('aria-selected', String(isChat));
         el('tabTimeline').setAttribute('aria-selected', String(isTimeline));
-        el('tabTasks').setAttribute('aria-selected', String(!isTimeline));
+        el('tabTasks').setAttribute('aria-selected', String(isTasks));
+        el('panelChat').classList.toggle('panel-hidden-mobile', !isChat);
         el('panelTimeline').classList.toggle('panel-hidden-mobile', !isTimeline);
-        el('panelTasks').classList.toggle('panel-hidden-mobile', isTimeline);
+        el('panelTasks').classList.toggle('panel-hidden-mobile', !isTasks);
       }
 
+      function setDesktopSideTab(side) {
+        state.desktopSideTab = side;
+        const showTimeline = side === 'timeline';
+        el('panelTimeline').classList.toggle('panel-side-visible', showTimeline);
+        el('panelTimeline').classList.toggle('panel-side-hidden', !showTimeline);
+        el('panelTasks').classList.toggle('panel-side-visible', !showTimeline);
+        el('panelTasks').classList.toggle('panel-side-hidden', showTimeline);
+        document.querySelectorAll('.subtab-btn').forEach((btn) => {
+          btn.setAttribute('aria-selected', String(btn.dataset.side === side));
+        });
+      }
+
+      el('tabChat').addEventListener('click', () => setMobileTab('chat'));
       el('tabTimeline').addEventListener('click', () => setMobileTab('timeline'));
       el('tabTasks').addEventListener('click', () => setMobileTab('tasks'));
+      document.querySelectorAll('.subtab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => setDesktopSideTab(btn.dataset.side || 'timeline'));
+      });
+
+      el('chatForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (state.sendingChat) return;
+        const input = el('chatInput');
+        const statusEl = el('chatStatus');
+        const goal = input.value.trim();
+        const workspaceRoot = el('chatWorkspace').value;
+        const capability = el('chatCapability').value || 'repo_scan_1m';
+
+        if (!goal) {
+          statusEl.textContent = 'Scrivi un messaggio prima di inviare.';
+          statusEl.className = 'composer-status err';
+          return;
+        }
+        if (!state.csrfToken) {
+          const sr = await fetch('/api/dashboard/session', { credentials: 'same-origin' });
+          if (sr.ok) {
+            const sd = await sr.json().catch(() => ({}));
+            if (sd && sd.csrfToken) state.csrfToken = sd.csrfToken;
+          }
+        }
+
+        state.sendingChat = true;
+        el('chatSendBtn').disabled = true;
+        statusEl.textContent = 'Invio ad Antigravity in corso...';
+        statusEl.className = 'composer-status';
+
+        try {
+          const res = await fetch('/api/dashboard/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Dashboard-CSRF': state.csrfToken
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({ workspaceRoot, capability, goal })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            statusEl.textContent = data.error || `Invio rifiutato (HTTP ${res.status}).`;
+            statusEl.className = 'composer-status err';
+            return;
+          }
+          input.value = '';
+          statusEl.textContent = data.wakeupStatus === 'DISPATCHED_TO_LS'
+            ? `Inviato (${data.task.taskId}) · Antigravity risvegliato.`
+            : `Inviato in coda (${data.task.taskId}).`;
+          statusEl.className = 'composer-status';
+        } catch {
+          statusEl.textContent = 'Errore di rete durante l\'invio.';
+          statusEl.className = 'composer-status err';
+        } finally {
+          state.sendingChat = false;
+          el('chatSendBtn').disabled = false;
+        }
+      });
+
+      el('chatInput').addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          el('chatForm').requestSubmit();
+        }
+      });
       el('closeDetailBtn').addEventListener('click', closeDetail);
       el('detailOverlay').addEventListener('click', (e) => {
         if (e.target === el('detailOverlay')) closeDetail();
