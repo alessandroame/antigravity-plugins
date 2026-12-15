@@ -499,7 +499,9 @@ export async function startBridgeDaemon(options = {}) {
     if (idleMs <= 0 || closed) return;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      if (sseClients.size > 0) {
+      // Keep the daemon alive while SSE clients are connected or the LAN dashboard is on,
+      // so a phone paired over Wi-Fi is not silently cut off after the idle window.
+      if (sseClients.size > 0 || lanHttpServer) {
         resetIdleTimer();
         return;
       }
@@ -591,7 +593,22 @@ export async function startBridgeDaemon(options = {}) {
   };
 
   const handleDashboardChat = async (req, res, origin, allowedHosts) => {
-    const fail = (status, error, extra = {}) => sendJson(res, status, { error }, { ...securityHeaders(), ...extra });
+    const humanMessage = (status, error) => {
+      if (/kill switch/i.test(error)) return 'La chat è in pausa: è stata disattivata dal PC.';
+      if (/CSRF/i.test(error)) return 'Sessione non valida: ricarica la pagina.';
+      if (status === 401) return 'Sessione scaduta: collega di nuovo la pagina dal PC.';
+      if (/Per-session/i.test(error)) return 'Troppi messaggi in un minuto: riprova tra poco.';
+      if (/Global/i.test(error)) return "Hai raggiunto il limite di messaggi all'ora: riprova più tardi.";
+      if (/active web tasks/i.test(error)) return 'Ci sono già richieste in corso: attendi che finiscano.';
+      if (status === 413) return 'Il messaggio è troppo lungo.';
+      if (/goal must/i.test(error)) return `Scrivi un messaggio da 1 a ${CHAT_MAX_GOAL_CHARS} caratteri.`;
+      if (/Capability/i.test(error)) return 'Questo tipo di richiesta non è consentito dalla chat.';
+      if (/Workspace not allowed/i.test(error)) return 'Questo progetto non è autorizzato.';
+      if (/workspaceRoot is required/i.test(error)) return 'Scegli un progetto.';
+      return 'Richiesta non valida.';
+    };
+    const fail = (status, error, extra = {}) =>
+      sendJson(res, status, { error, userMessage: humanMessage(status, error) }, { ...securityHeaders(), ...extra });
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'Method not allowed.' }, { Allow: 'POST' });
       return;
@@ -944,6 +961,30 @@ export async function startBridgeDaemon(options = {}) {
     sendJson(res, 404, { error: 'Not found.' }, securityHeaders());
   };
 
+  const readSessionMeta = (key) => {
+    try {
+      return store.db.prepare('SELECT value FROM session_meta WHERE key = ?').get(key)?.value ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const writeSessionMeta = (key, value) => {
+    store.db
+      .prepare(
+        `INSERT INTO session_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(key, String(value));
+  };
+  const persistDashboardLan = (enabled, port) => {
+    try {
+      writeSessionMeta('dashboard_lan_enabled', enabled ? '1' : '0');
+      if (enabled && Number.isInteger(port) && port > 0) writeSessionMeta('dashboard_lan_port', port);
+    } catch {
+      // Persistence is best-effort: the listener itself keeps working
+    }
+  };
+
   const enableDashboardLan = async (requestedPort = DEFAULT_DASHBOARD_LAN_PORT) => {
     if (lanHttpServer && lanActualPort) {
       return {
@@ -1116,11 +1157,13 @@ export async function startBridgeDaemon(options = {}) {
         const body = await readJsonBody(req);
         if (body?.enabled === false) {
           await disableDashboardLan();
+          persistDashboardLan(false);
           sendJson(res, 200, { ok: true, enabled: false, port: null, lanAddresses: listPrivateLanIpv4Addresses() });
           return;
         }
         const reqPort = body?.port !== undefined ? Number(body.port) : DEFAULT_DASHBOARD_LAN_PORT;
         const info = await enableDashboardLan(reqPort);
+        persistDashboardLan(true, info.port);
         sendJson(res, 200, { ok: true, ...info });
       } catch (err) {
         sendJson(res, err?.statusCode || 500, { error: err?.message || 'Failed to configure dashboard LAN listener.' });
@@ -1305,6 +1348,18 @@ export async function startBridgeDaemon(options = {}) {
     startedAtMs
   };
   writeOwnerOnlyFile(daemonInfoPath, `${JSON.stringify(daemonInfo, null, 2)}\n`);
+
+  if (options.autoRestoreLan !== false && readSessionMeta('dashboard_lan_enabled') === '1') {
+    const savedPort = Number(readSessionMeta('dashboard_lan_port'));
+    try {
+      const info = await enableDashboardLan(
+        Number.isInteger(savedPort) && savedPort > 0 ? savedPort : DEFAULT_DASHBOARD_LAN_PORT
+      );
+      persistDashboardLan(true, info.port);
+    } catch {
+      // Could not reopen the LAN listener (no interface, port policy): daemon still serves loopback
+    }
+  }
   resetIdleTimer();
 
   return {

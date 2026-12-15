@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Claude Bridge — Monitor Comunicazioni</title>
+  <title>Claude Bridge — Chat e Attività</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -17,7 +17,7 @@
       --ok: #22c55e;
       --warn: #f59e0b;
       --danger: #ef4444;
-      --radius: 10px;
+      --radius: 12px;
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
     }
@@ -46,7 +46,7 @@
       background: var(--bg);
       color: var(--text);
       font-family: var(--font);
-      font-size: 14px;
+      font-size: 15px;
       line-height: 1.45;
       overflow-x: hidden;
     }
@@ -55,36 +55,22 @@
       display: flex;
       flex-direction: column;
       min-height: 100dvh;
-      max-width: 1440px;
+      max-width: 1360px;
       margin: 0 auto;
-      padding: 12px 16px 16px;
-      gap: 12px;
+      padding: 12px 14px 14px;
+      gap: 10px;
     }
 
     .topbar {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px 14px;
-    }
-
-    .topbar-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
-    }
-
-    .brand {
-      display: flex;
-      align-items: baseline;
-      gap: 4px 10px;
-      flex-wrap: wrap;
-      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
     }
 
     .brand h1 {
@@ -93,13 +79,6 @@
       font-weight: 700;
       letter-spacing: -0.01em;
       white-space: nowrap;
-    }
-
-    .daemon-meta {
-      font-size: 12px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      max-width: 100%;
     }
 
     .status-group {
@@ -113,11 +92,11 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 6px 12px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface-alt);
-      font-size: 12px;
+      font-size: 13px;
       font-weight: 600;
       white-space: nowrap;
     }
@@ -134,39 +113,22 @@
       flex-shrink: 0;
     }
 
-    .kpi-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-    }
-
-    .kpi {
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
+    .qr-btn {
+      display: none;
+      min-height: 44px;
+      padding: 0 14px;
       border-radius: 8px;
-      padding: 8px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .kpi-label {
-      font-size: 11px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
       white-space: nowrap;
     }
 
-    .kpi-val {
-      font-size: 20px;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    .kpi-val.warn { color: var(--warn); }
-    .kpi-val.ok { color: var(--ok); }
+    .qr-btn.visible { display: inline-flex; align-items: center; }
 
     .banner {
       display: none;
@@ -176,7 +138,7 @@
       border-radius: var(--radius);
       border: 1px solid var(--warn);
       background: color-mix(in srgb, var(--warn) 12%, var(--surface));
-      font-size: 13px;
+      font-size: 14px;
     }
 
     .banner.visible { display: flex; }
@@ -185,11 +147,31 @@
       background: color-mix(in srgb, var(--danger) 12%, var(--surface));
     }
 
+    .banner-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .manual-login {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .manual-login summary {
+      cursor: pointer;
+      padding: 6px 0;
+      font-weight: 600;
+      color: var(--text);
+    }
+
     .auth-form {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
       align-items: center;
+      margin-top: 8px;
     }
 
     .token-input {
@@ -203,199 +185,6 @@
       color: var(--text);
       font-family: var(--mono);
       font-size: 13px;
-    }
-
-    .qr-btn {
-      display: none;
-      min-height: 44px;
-      padding: 0 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      color: var(--text);
-      font-family: var(--font);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    .qr-btn.visible { display: inline-flex; align-items: center; }
-
-    .qr-frame {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
-      padding: 12px;
-    }
-
-    .qr-canvas {
-      background: #ffffff;
-      padding: 14px;
-      border-radius: 10px;
-      display: inline-flex;
-      border: 1px solid var(--border);
-    }
-
-    .qr-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      width: 100%;
-    }
-
-    .qr-actions .action-btn { flex: 1; }
-
-    .chat-list {
-      padding: 10px 14px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      flex: 1;
-    }
-
-    .chat-bubble {
-      max-width: 90%;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      align-self: flex-start;
-    }
-
-    .chat-bubble.user {
-      align-self: flex-end;
-      background: color-mix(in srgb, var(--accent) 18%, var(--surface));
-      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    }
-
-    .chat-bubble.agent-ok {
-      border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
-    }
-
-    .chat-bubble.agent-warn {
-      border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
-    }
-
-    .chat-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: var(--muted);
-      flex-wrap: wrap;
-    }
-
-    .chat-text {
-      font-size: 13px;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .chat-composer {
-      border-top: 1px solid var(--border);
-      padding: 10px 12px;
-      background: var(--surface);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .composer-controls {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .composer-select {
-      flex: 1;
-      min-width: 130px;
-      min-height: 44px;
-      padding: 0 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      color: var(--text);
-      font-family: var(--font);
-      font-size: 12px;
-    }
-
-    .composer-row {
-      display: flex;
-      gap: 8px;
-      align-items: flex-end;
-    }
-
-    .composer-input {
-      flex: 1;
-      min-height: 48px;
-      max-height: 120px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      color: var(--text);
-      font-family: var(--font);
-      font-size: 13px;
-      resize: vertical;
-    }
-
-    .send-btn {
-      min-height: 48px;
-      min-width: 78px;
-      padding: 0 16px;
-      border-radius: 8px;
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: #ffffff;
-      font-family: var(--font);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    .send-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    .composer-status {
-      font-size: 12px;
-      color: var(--muted);
-      min-height: 16px;
-    }
-
-    .composer-status.err { color: var(--danger); }
-
-    .desktop-subtabs {
-      display: none;
-      gap: 6px;
-    }
-
-    .subtab-btn {
-      min-height: 36px;
-      padding: 0 10px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--surface-alt);
-      color: var(--text);
-      font-family: var(--font);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .subtab-btn[aria-selected="true"] {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
     }
 
     .mobile-tabs {
@@ -412,7 +201,7 @@
       background: var(--surface);
       color: var(--text);
       font-family: var(--font);
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
@@ -425,7 +214,8 @@
       color: #ffffff;
     }
 
-    .tab-btn:focus-visible, .filter-btn:focus-visible, .action-btn:focus-visible, .task-item:focus-visible {
+    .tab-btn:focus-visible, .filter-btn:focus-visible, .action-btn:focus-visible,
+    .qr-btn:focus-visible, .send-btn:focus-visible, .task-item:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
@@ -462,10 +252,186 @@
 
     .panel-header h2 {
       margin: 0;
-      font-size: 14px;
+      font-size: 15px;
       font-weight: 700;
+    }
+
+    .sub-meta {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chat-list {
+      padding: 12px 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .chat-bubble {
+      max-width: 92%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-self: flex-start;
+    }
+
+    .chat-bubble.user {
+      align-self: flex-end;
+      background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    }
+
+    .chat-bubble.agent-ok {
+      border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+    }
+
+    .chat-bubble.agent-warn {
+      border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+    }
+
+    .chat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .chat-text {
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .chat-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       white-space: nowrap;
     }
+
+    .badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+    .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+    .badge.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+
+    .detail-link {
+      background: none;
+      border: none;
+      padding: 10px 8px;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      color: var(--accent);
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: underline;
+    }
+
+    .chat-composer {
+      border-top: 1px solid var(--border);
+      padding: 10px 12px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .project-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .project-select {
+      flex: 1;
+      min-height: 44px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+    }
+
+    .project-single {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+
+    .composer-input {
+      flex: 1;
+      min-height: 48px;
+      max-height: 120px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      resize: vertical;
+    }
+
+    .send-btn {
+      min-height: 48px;
+      min-width: 82px;
+      padding: 0 16px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+      font-family: var(--font);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .composer-status {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 16px;
+    }
+
+    .composer-status.err { color: var(--danger); }
 
     .filter-row {
       display: flex;
@@ -485,85 +451,14 @@
       flex: 1;
     }
 
-    .event-row {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-    }
-
-    .event-row.alert {
-      border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
-    }
-
-    .event-row.error {
-      border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
-    }
-
-    .event-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .event-time {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    .event-kind {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      white-space: nowrap;
-    }
-
-    .event-kind.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
-    .event-kind.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-    .event-kind.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-
-    .event-meta {
-      font-size: 12px;
-      color: var(--muted);
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      align-items: center;
-    }
-
-    .task-link-btn {
-      background: none;
-      border: none;
-      padding: 10px 6px;
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-      color: var(--accent);
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      text-decoration: underline;
-    }
-
     .task-item {
       width: 100%;
+      flex-shrink: 0;
       text-align: left;
       background: var(--surface-alt);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
+      border-radius: 10px;
+      padding: 12px;
       color: var(--text);
       font-family: var(--font);
       cursor: pointer;
@@ -574,7 +469,6 @@
     }
 
     .task-item:hover { border-color: var(--accent); }
-    .task-item.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
     .task-top {
       display: flex;
@@ -584,14 +478,8 @@
       flex-wrap: wrap;
     }
 
-    .task-id {
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
     .task-goal {
-      font-size: 13px;
+      font-size: 14px;
       color: var(--text);
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -607,7 +495,7 @@
       flex-wrap: wrap;
     }
 
-    .locks-box {
+    .tech-details {
       border-top: 1px solid var(--border);
       padding: 10px 14px;
       background: var(--surface-alt);
@@ -615,11 +503,37 @@
       color: var(--muted);
     }
 
+    .tech-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+      padding: 4px 0;
+    }
+
+    .tech-content {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .tech-row {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      word-break: break-word;
+    }
+
     .empty {
       padding: 20px 12px;
       text-align: center;
       color: var(--muted);
-      font-size: 13px;
+      font-size: 14px;
     }
 
     .detail-overlay {
@@ -636,7 +550,7 @@
     .detail-overlay.open { display: flex; }
 
     .detail-card {
-      width: min(760px, 100%);
+      width: min(720px, 100%);
       max-height: 88dvh;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -654,21 +568,25 @@
       gap: 12px;
     }
 
-    .kv-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 8px;
+    .section-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
     }
 
-    .kv {
+    .text-box {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 8px;
       background: var(--surface-alt);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      font-family: var(--font);
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
-
-    .kv-k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-    .kv-v { font-size: 13px; font-weight: 600; word-break: break-word; }
 
     .code-box {
       margin: 0;
@@ -680,131 +598,127 @@
       font-size: 12px;
       white-space: pre-wrap;
       word-break: break-word;
-      max-height: 260px;
+      max-height: 220px;
       overflow: auto;
     }
 
     .finding-card {
       background: var(--surface-alt);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      border-radius: 8px;
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
       gap: 4px;
+      font-size: 13px;
     }
+
+    .qr-frame {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 8px;
+    }
+
+    .qr-canvas {
+      background: #ffffff;
+      padding: 14px;
+      border-radius: 10px;
+      display: inline-flex;
+      border: 1px solid var(--border);
+    }
+
+    .qr-actions {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .qr-actions .action-btn { flex: 1; }
 
     @media (min-width: 960px) {
       .mobile-tabs { display: none; }
-      .desktop-subtabs { display: flex; }
-      .panel-chat { display: flex !important; }
-      .panel-side-visible { display: flex !important; }
-      .panel-side-hidden { display: none !important; }
+      .panel-hidden-mobile { display: flex; }
       .workspace-grid {
-        grid-template-columns: 1.15fr 1fr;
+        grid-template-columns: 1.2fr 1fr;
         align-items: stretch;
       }
-      .panel { max-height: calc(100dvh - 185px); }
+      .panel { max-height: calc(100dvh - 108px); }
     }
   </style>
 </head>
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="topbar-row">
-        <div class="brand">
-          <h1>Claude Bridge</h1>
-          <span class="daemon-meta" id="daemonMeta">Connessione...</span>
-        </div>
-        <div class="status-group">
-          <span class="pill" id="sseBadge"><span class="dot"></span><span id="sseText">AVVIO</span></span>
-          <span class="pill" id="peerAgyBadge">Antigravity: --</span>
-          <span class="pill" id="peerClaudeBadge">Claude: --</span>
-          <button type="button" class="qr-btn" id="openQrBtn">QR Smartphone</button>
-        </div>
+      <div class="brand">
+        <h1>Claude Bridge</h1>
       </div>
-      <div class="kpi-strip" aria-label="Contatori incarichi">
-        <div class="kpi"><span class="kpi-label">In coda</span><span class="kpi-val" id="kpiQueued">0</span></div>
-        <div class="kpi"><span class="kpi-label">In corso</span><span class="kpi-val" id="kpiInProgress">0</span></div>
-        <div class="kpi"><span class="kpi-label">Chiusi</span><span class="kpi-val ok" id="kpiCompleted">0</span></div>
-        <div class="kpi"><span class="kpi-label">Lock</span><span class="kpi-val" id="kpiLocks">0</span></div>
+      <div class="status-group">
+        <span class="pill" id="connBadge"><span class="dot"></span><span id="connText">Connessione...</span></span>
+        <button type="button" class="qr-btn" id="openQrBtn">Apri su telefono</button>
       </div>
     </header>
 
     <div class="banner" id="authBanner" role="status">
-      <span id="authBannerText">Sessione dashboard non attiva.</span>
-      <div class="auth-form">
-        <input type="password" class="token-input" id="tokenInput" placeholder="Incolla token o link completo..." autocomplete="off" aria-label="Token di accesso dashboard" />
-        <button type="button" class="action-btn" id="loginTokenBtn">Accedi</button>
+      <span id="authBannerText">Sessione non attiva.</span>
+      <div class="banner-actions">
         <button type="button" class="action-btn" id="reconnectBtn">Riconnetti</button>
       </div>
+      <details class="manual-login">
+        <summary>Accesso manuale con codice</summary>
+        <div class="auth-form">
+          <input type="password" class="token-input" id="tokenInput" placeholder="Incolla il codice o il link ricevuto dal PC..." autocomplete="off" aria-label="Codice di accesso" />
+          <button type="button" class="action-btn" id="loginTokenBtn">Accedi</button>
+        </div>
+      </details>
     </div>
 
-    <nav class="mobile-tabs" role="tablist" aria-label="Sezioni monitor">
+    <nav class="mobile-tabs" role="tablist" aria-label="Sezioni">
       <button type="button" class="tab-btn" id="tabChat" role="tab" aria-selected="true" aria-controls="panelChat">Chat</button>
-      <button type="button" class="tab-btn" id="tabTimeline" role="tab" aria-selected="false" aria-controls="panelTimeline">Diario</button>
-      <button type="button" class="tab-btn" id="tabTasks" role="tab" aria-selected="false" aria-controls="panelTasks">Incarichi</button>
+      <button type="button" class="tab-btn" id="tabActivity" role="tab" aria-selected="false" aria-controls="panelActivity">Attività</button>
     </nav>
 
     <main class="workspace-grid">
-      <section class="panel panel-chat" id="panelChat" aria-label="Chat collaborativa">
+      <section class="panel" id="panelChat" aria-label="Chat con Antigravity">
         <div class="panel-header">
-          <h2>Chat (solo analisi -> Antigravity)</h2>
-          <span class="daemon-meta" id="chatCount">0 scambi</span>
+          <h2>Chat con Antigravity</h2>
+          <span class="sub-meta" id="chatCount">0 messaggi</span>
         </div>
         <div class="chat-list" id="chatList">
-          <div class="empty">Nessun messaggio ancora. Scrivi sotto per inviare una richiesta di analisi ad Antigravity.</div>
+          <div class="empty">Nessun messaggio ancora. Scrivi qui sotto cosa vuoi chiedere o far controllare.</div>
         </div>
         <form class="chat-composer" id="chatForm">
-          <div class="composer-controls">
-            <select class="composer-select" id="chatWorkspace" aria-label="Workspace autorizzato"></select>
-            <select class="composer-select" id="chatCapability" aria-label="Tipo di analisi">
-              <option value="repo_scan_1m">Analisi repository (repo_scan_1m)</option>
-              <option value="plan_stress_test">Verifica piano (plan_stress_test)</option>
-              <option value="browser_ui_probe">Verifica interfaccia (browser_ui_probe)</option>
-            </select>
+          <div class="project-row" id="projectRow">
+            <span>Progetto:</span>
+            <select class="project-select" id="chatWorkspace" aria-label="Progetto"></select>
+            <span class="project-single" id="projectSingleLabel" style="display:none"></span>
           </div>
           <div class="composer-row">
-            <textarea class="composer-input" id="chatInput" rows="2" maxlength="4000" placeholder="Scrivi una richiesta di analisi per Antigravity..."></textarea>
+            <textarea class="composer-input" id="chatInput" rows="2" maxlength="4000" placeholder="Scrivi cosa vuoi chiedere o far controllare ad Antigravity..."></textarea>
             <button type="submit" class="send-btn" id="chatSendBtn">Invia</button>
           </div>
           <div class="composer-status" id="chatStatus" role="status"></div>
         </form>
       </section>
 
-      <section class="panel panel-hidden-mobile panel-side-visible" id="panelTimeline" aria-label="Diario comunicazioni">
+      <section class="panel panel-hidden-mobile" id="panelActivity" aria-label="Attività recenti">
         <div class="panel-header">
-          <h2>Diario comunicazioni live</h2>
-          <div class="desktop-subtabs" role="tablist" aria-label="Vista laterale">
-            <button type="button" class="subtab-btn" data-side="timeline" aria-selected="true">Diario</button>
-            <button type="button" class="subtab-btn" data-side="tasks" aria-selected="false">Incarichi</button>
-          </div>
-          <span class="daemon-meta" id="eventsCount">0 eventi</span>
+          <h2>Attività</h2>
+          <span class="sub-meta" id="activitySummary">0 in corso · 0 completate</span>
         </div>
-        <div class="panel-body" id="timelineList">
-          <div class="empty">In attesa di eventi dal server locale...</div>
+        <div class="filter-row" role="group" aria-label="Filtro attività">
+          <button type="button" class="filter-btn" data-filter="ALL" aria-pressed="true">Tutte</button>
+          <button type="button" class="filter-btn" data-filter="ACTIVE" aria-pressed="false">In corso</button>
+          <button type="button" class="filter-btn" data-filter="COMPLETED" aria-pressed="false">Completate</button>
         </div>
-      </section>
-
-      <section class="panel panel-hidden-mobile panel-side-hidden" id="panelTasks" aria-label="Elenco incarichi">
-        <div class="panel-header">
-          <h2>Incarichi e stato</h2>
-          <div class="desktop-subtabs" role="tablist" aria-label="Vista laterale">
-            <button type="button" class="subtab-btn" data-side="timeline" aria-selected="false">Diario</button>
-            <button type="button" class="subtab-btn" data-side="tasks" aria-selected="true">Incarichi</button>
-          </div>
-          <span class="daemon-meta" id="workspacesMeta">0 workspace</span>
+        <div class="panel-body" id="activityList">
+          <div class="empty">Nessuna attività registrata.</div>
         </div>
-        <div class="filter-row" role="group" aria-label="Filtro stato incarichi">
-          <button type="button" class="filter-btn" data-filter="ALL" aria-pressed="true">Tutti</button>
-          <button type="button" class="filter-btn" data-filter="ACTIVE" aria-pressed="false">Attivi</button>
-          <button type="button" class="filter-btn" data-filter="COMPLETED" aria-pressed="false">Chiusi</button>
-          <button type="button" class="filter-btn" data-filter="ESCALATED" aria-pressed="false">Conflitti</button>
-        </div>
-        <div class="panel-body" id="tasksList">
-          <div class="empty">Nessun incarico registrato.</div>
-        </div>
-        <div class="locks-box" id="locksBox">Nessun lock attivo sui worktree.</div>
+        <details class="tech-details" id="techDetails">
+          <summary>Dettagli tecnici</summary>
+          <div class="tech-content" id="techContent"></div>
+        </details>
       </section>
     </main>
   </div>
@@ -812,7 +726,7 @@
   <div class="detail-overlay" id="detailOverlay" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
     <div class="detail-card">
       <div class="panel-header">
-        <h2 id="detailTitle">Dettaglio incarico</h2>
+        <h2 id="detailTitle">Dettaglio richiesta</h2>
         <button type="button" class="action-btn" id="closeDetailBtn" aria-label="Chiudi dettaglio">Chiudi</button>
       </div>
       <div class="detail-body" id="detailBody"></div>
@@ -822,14 +736,13 @@
   <div class="detail-overlay" id="qrOverlay" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
     <div class="detail-card">
       <div class="panel-header">
-        <h2 id="qrTitle">Apri da Smartphone (QR Code)</h2>
+        <h2 id="qrTitle">Apri su telefono</h2>
         <button type="button" class="action-btn" id="closeQrBtn" aria-label="Chiudi QR">Chiudi</button>
       </div>
       <div class="detail-body">
         <div class="qr-frame">
-          <div class="qr-canvas" id="qrCanvas" aria-label="Codice QR accesso dashboard"></div>
-          <div class="daemon-meta" id="qrHint">Inquadra il codice con la fotocamera dello smartphone (stesso Wi-Fi).</div>
-          <pre class="code-box" id="qrUrlBox"></pre>
+          <div class="qr-canvas" id="qrCanvas" aria-label="Codice QR accesso telefono"></div>
+          <div class="sub-meta" id="qrHint">Inquadra il codice con la fotocamera dello smartphone (usa solo sulla tua rete Wi-Fi di casa).</div>
           <div class="qr-actions">
             <button type="button" class="action-btn" id="copyQrUrlBtn">Copia link</button>
           </div>
@@ -840,37 +753,44 @@
 
   <script nonce="__CSP_NONCE__">
     (() => {
+      // Single centralized dictionary of human-friendly Italian labels
+      const LABELS = {
+        status: {
+          QUEUED: 'In attesa',
+          IN_PROGRESS: 'In lavorazione',
+          COMPLETED: 'Fatto',
+          ESCALATED_CONFLICT: 'Serve il tuo aiuto',
+          FAILED_ABANDONED: 'Non completato'
+        },
+        verdict: {
+          APPROVATO: 'Tutto ok',
+          COMPLETATO: 'Fatto',
+          RICHIEDE_FIX: 'Da correggere',
+          CONFLITTO_SOGLIE: 'Serve una tua decisione'
+        },
+        agentName: {
+          antigravity: 'Antigravity',
+          'claude-desktop': 'Claude'
+        },
+        httpErrors: {
+          401: 'Accesso scaduto: riapri la pagina da Antigravity sul PC.',
+          403: 'La chat è stata messa in pausa dal PC.',
+          413: 'Messaggio troppo lungo (massimo 4.000 caratteri).',
+          429: 'Troppe richieste in corso: attendi un minuto e riprova.'
+        }
+      };
+
       const state = {
         snapshot: null,
-        taskFilter: 'ALL',
-        selectedTaskId: null,
+        filter: 'ALL',
         mobileTab: 'chat',
-        desktopSideTab: 'timeline',
         csrfToken: '',
         sendingChat: false,
-        eventSource: null
+        eventSource: null,
+        lastSharedUrl: ''
       };
 
       const el = (id) => document.getElementById(id);
-
-      const KIND_LABELS = {
-        DISPATCHED: 'Incarico inviato',
-        CLAIMED: 'Preso in carico',
-        LEASE_RENEWED: 'Lease rinnovato',
-        EXPIRED_REQUEUED: 'Scaduto e rimesso in coda',
-        ABANDONED: 'Abbandonato',
-        RESULT_SUBMITTED: 'Risultato consegnato',
-        WAKEUP_DISPATCHED: 'Risveglio Antigravity avviato',
-        WAKEUP_FAILED: 'Risveglio Antigravity fallito',
-        LOCK_ACQUIRED: 'Lock acquisito',
-        LOCK_RELEASED: 'Lock rilasciato',
-        LOCK_EXPIRED: 'Lock scaduto',
-        SESSION_PAUSED: 'Sessione in pausa',
-        SESSION_RESUMED: 'Sessione ripresa',
-        CHAT_PROMPT_SENT: 'Messaggio inviato da Chat Web',
-        WEB_CHAT_PAUSED: 'Chat Web disabilitata',
-        WEB_CHAT_RESUMED: 'Chat Web riattivata'
-      };
 
       function clearNode(node) {
         while (node.firstChild) node.removeChild(node.firstChild);
@@ -884,9 +804,8 @@
       }
 
       function formatTime(ms) {
-        if (!ms) return '--:--:--';
-        const d = new Date(ms);
-        return d.toLocaleTimeString('it-IT', { hour12: false });
+        if (!ms) return '--:--';
+        return new Date(ms).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', hour12: false });
       }
 
       function formatUptime(ms) {
@@ -894,20 +813,35 @@
         if (sec < 60) return `${sec}s`;
         const min = Math.floor(sec / 60);
         if (min < 60) return `${min}m`;
-        const hrs = Math.floor(min / 60);
-        return `${hrs}h ${min % 60}m`;
+        return `${Math.floor(min / 60)}h ${min % 60}m`;
       }
 
-      function setSseState(kind, label) {
-        const badge = el('sseBadge');
-        badge.className = `pill ${kind}`;
-        el('sseText').textContent = label;
+      function agentLabel(peer) {
+        return LABELS.agentName[peer] || 'Assistente';
+      }
+
+      function statusLabel(task) {
+        if (task.verdict && LABELS.verdict[task.verdict]) return LABELS.verdict[task.verdict];
+        return LABELS.status[task.status] || 'In attesa';
+      }
+
+      function statusTone(task) {
+        if (task.status === 'ESCALATED_CONFLICT' || task.status === 'FAILED_ABANDONED' || task.verdict === 'CONFLITTO_SOGLIE') {
+          return 'danger';
+        }
+        if (task.verdict === 'RICHIEDE_FIX' || task.status === 'IN_PROGRESS') return 'warn';
+        if (task.status === 'COMPLETED') return 'ok';
+        return '';
+      }
+
+      function setConnState(tone, label) {
+        el('connBadge').className = `pill ${tone}`;
+        el('connText').textContent = label;
       }
 
       function showBanner(text, isDanger = false) {
-        const banner = el('authBanner');
         el('authBannerText').textContent = text;
-        banner.className = `banner visible${isDanger ? ' danger' : ''}`;
+        el('authBanner').className = `banner visible${isDanger ? ' danger' : ''}`;
       }
 
       function hideBanner() {
@@ -922,6 +856,241 @@
         return rawMatch ? rawMatch[1] : '';
       }
 
+      function renderHeader(snap) {
+        const counts = snap.counts || {};
+        const activeCount = (counts.queued || 0) + (counts.inProgress || 0);
+        el('activitySummary').textContent = `${activeCount} in corso · ${counts.completed || 0} completate`;
+      }
+
+      function renderChat(snap) {
+        const list = el('chatList');
+        const thread = Array.isArray(snap.chatThread) ? snap.chatThread : [];
+        el('chatCount').textContent = thread.length === 1 ? '1 scambio' : `${thread.length} scambi`;
+
+        const wsSelect = el('chatWorkspace');
+        const singleLbl = el('projectSingleLabel');
+        const workspaces = Array.isArray(snap.workspaces) ? snap.workspaces : [];
+        const prevWs = wsSelect.value;
+        clearNode(wsSelect);
+        for (const ws of workspaces) {
+          const opt = document.createElement('option');
+          opt.value = ws.canonicalRoot;
+          opt.textContent = ws.label || ws.canonicalRoot;
+          wsSelect.appendChild(opt);
+        }
+        if (prevWs && workspaces.some((w) => w.canonicalRoot === prevWs)) {
+          wsSelect.value = prevWs;
+        }
+        if (workspaces.length === 1) {
+          wsSelect.style.display = 'none';
+          singleLbl.style.display = 'inline';
+          singleLbl.textContent = workspaces[0].label || workspaces[0].canonicalRoot;
+        } else {
+          wsSelect.style.display = '';
+          singleLbl.style.display = 'none';
+        }
+
+        const chatEnabled = snap.webChatEnabled !== false;
+        const activeWeb = Number(snap.activeWebTasksCount || 0);
+        el('chatInput').disabled = !chatEnabled || state.sendingChat;
+        el('chatSendBtn').disabled = !chatEnabled || state.sendingChat || workspaces.length === 0;
+        if (!chatEnabled) {
+          el('chatStatus').textContent = LABELS.httpErrors[403];
+          el('chatStatus').className = 'composer-status err';
+        } else if (!state.sendingChat && activeWeb > 0) {
+          el('chatStatus').textContent = activeWeb === 1
+            ? 'Antigravity sta lavorando su 1 tua richiesta...'
+            : `Antigravity sta lavorando su ${activeWeb} tue richieste...`;
+          el('chatStatus').className = 'composer-status';
+        }
+
+        clearNode(list);
+        if (thread.length === 0) {
+          list.appendChild(createEl('div', 'empty', 'Nessun messaggio ancora. Scrivi qui sotto cosa vuoi chiedere o far controllare.'));
+          return;
+        }
+
+        for (const item of thread) {
+          const isHuman = item.origin === 'human-web';
+          const reqBubble = createEl('article', `chat-bubble${isHuman ? ' user' : ''}`);
+          const reqHead = createEl('div', 'chat-head');
+          const who = isHuman
+            ? 'Tu'
+            : `${agentLabel(item.authorPeer)} chiede a ${agentLabel(item.targetPeer)}`;
+          reqHead.appendChild(createEl('strong', '', who));
+          reqHead.appendChild(createEl('span', '', formatTime(item.createdAtMs)));
+          reqBubble.appendChild(reqHead);
+          reqBubble.appendChild(createEl('div', 'chat-text', item.goal));
+
+          const reqFoot = createEl('div', 'chat-foot');
+          if (!item.summary) {
+            reqFoot.appendChild(createEl('span', `badge ${statusTone(item)}`, statusLabel(item)));
+          } else {
+            reqFoot.appendChild(createEl('span', '', ''));
+          }
+          const detailBtn = createEl('button', 'detail-link', 'Dettagli');
+          detailBtn.type = 'button';
+          detailBtn.addEventListener('click', () => openTaskDetail(item.taskId));
+          reqFoot.appendChild(detailBtn);
+          reqBubble.appendChild(reqFoot);
+          list.appendChild(reqBubble);
+
+          if (item.summary || item.verdict) {
+            const tone = statusTone(item);
+            const repBubble = createEl('article', `chat-bubble${tone === 'warn' || tone === 'danger' ? ' agent-warn' : ' agent-ok'}`);
+            const repHead = createEl('div', 'chat-head');
+            repHead.appendChild(createEl('strong', '', agentLabel(item.targetPeer)));
+            repHead.appendChild(createEl('span', `badge ${tone}`, statusLabel(item)));
+            repBubble.appendChild(repHead);
+            repBubble.appendChild(createEl('div', 'chat-text', item.summary || statusLabel(item)));
+            if (item.findingsCount > 0) {
+              const moreBtn = createEl('button', 'detail-link', `Leggi ${item.findingsCount} osservazioni`);
+              moreBtn.type = 'button';
+              moreBtn.addEventListener('click', () => openTaskDetail(item.taskId));
+              repBubble.appendChild(moreBtn);
+            }
+            list.appendChild(repBubble);
+          }
+        }
+        list.scrollTop = list.scrollHeight;
+      }
+
+      function matchesFilter(task) {
+        if (state.filter === 'ACTIVE') return task.status === 'QUEUED' || task.status === 'IN_PROGRESS';
+        if (state.filter === 'COMPLETED') return task.status === 'COMPLETED';
+        return true;
+      }
+
+      function renderActivity(snap) {
+        const list = el('activityList');
+        const allTasks = Array.isArray(snap.recentTasks) ? snap.recentTasks : [];
+        const tasks = allTasks.filter(matchesFilter);
+        clearNode(list);
+
+        if (tasks.length === 0) {
+          list.appendChild(createEl('div', 'empty', 'Nessuna attività in questa categoria.'));
+        } else {
+          for (const task of tasks) {
+            const btn = createEl('button', 'task-item');
+            btn.type = 'button';
+            btn.addEventListener('click', () => openTaskDetail(task.taskId));
+
+            const top = createEl('div', 'task-top');
+            top.appendChild(createEl('strong', '', agentLabel(task.targetPeer)));
+            top.appendChild(createEl('span', `badge ${statusTone(task)}`, statusLabel(task)));
+            btn.appendChild(top);
+
+            btn.appendChild(createEl('div', 'task-goal', task.summary || task.goal));
+
+            const sub = createEl('div', 'task-sub');
+            sub.appendChild(createEl('span', '', formatTime(task.updatedAtMs)));
+            btn.appendChild(sub);
+            list.appendChild(btn);
+          }
+        }
+
+        const tech = el('techContent');
+        clearNode(tech);
+        const daemon = snap.daemon || {};
+        const peers = Array.isArray(snap.activePeers) ? snap.activePeers : [];
+        const locks = Array.isArray(snap.activeLocks) ? snap.activeLocks : [];
+        const events = Array.isArray(snap.events) ? snap.events : [];
+
+        tech.appendChild(createEl(
+          'div',
+          'tech-row',
+          `Server locale 127.0.0.1:${daemon.port || '--'} · PID ${daemon.pid || '--'} · attivo da ${formatUptime(daemon.uptimeMs)} · Risveglio Antigravity: ${daemon.lsLeasePresent ? 'pronto' : 'non disponibile'}`
+        ));
+        tech.appendChild(createEl(
+          'div',
+          'tech-row',
+          `Collegamenti attivi: ${peers.length > 0 ? peers.map((p) => p.hostKind).join(', ') : 'nessuno'} · Lock file attivi: ${locks.length}`
+        ));
+        for (const ev of events.slice(0, 12)) {
+          tech.appendChild(createEl(
+            'div',
+            'tech-row',
+            `${formatTime(ev.createdAtMs)} · ${ev.uiKind || ev.kind} · ${ev.senderPeer || 'sistema'}${ev.taskId ? ` (${ev.taskId})` : ''}`
+          ));
+        }
+      }
+
+      function renderSnapshot(snap) {
+        state.snapshot = snap;
+        renderHeader(snap);
+        renderChat(snap);
+        renderActivity(snap);
+      }
+
+      async function openTaskDetail(taskId) {
+        const overlay = el('detailOverlay');
+        const body = el('detailBody');
+        el('detailTitle').textContent = 'Dettaglio richiesta';
+        clearNode(body);
+        body.appendChild(createEl('div', 'empty', 'Caricamento...'));
+        overlay.classList.add('open');
+
+        try {
+          const res = await fetch(`/api/dashboard/tasks/${encodeURIComponent(taskId)}`, {
+            credentials: 'same-origin'
+          });
+          if (!res.ok) {
+            clearNode(body);
+            body.appendChild(createEl('div', 'empty', 'Impossibile aprire questo dettaglio al momento.'));
+            return;
+          }
+          const detail = await res.json();
+          clearNode(body);
+
+          const headRow = createEl('div', 'task-top');
+          headRow.appendChild(createEl('strong', '', `${agentLabel(detail.targetPeer)} · ${formatTime(detail.updatedAtMs)}`));
+          headRow.appendChild(createEl('span', `badge ${statusTone(detail)}`, statusLabel(detail)));
+          body.appendChild(headRow);
+
+          body.appendChild(createEl('div', 'section-label', 'Richiesta'));
+          body.appendChild(createEl('div', 'text-box', detail.goal || '--'));
+
+          if (detail.summary) {
+            body.appendChild(createEl('div', 'section-label', 'Risposta'));
+            body.appendChild(createEl('div', 'text-box', detail.summary));
+          }
+
+          if (Array.isArray(detail.findings) && detail.findings.length > 0) {
+            body.appendChild(createEl('div', 'section-label', `Osservazioni (${detail.findings.length})`));
+            for (const f of detail.findings) {
+              const card = createEl('div', 'finding-card');
+              card.appendChild(createEl('strong', '', f.title || 'Nota'));
+              card.appendChild(createEl('div', '', f.detail || ''));
+              body.appendChild(card);
+            }
+          }
+
+          const tech = createEl('details', 'manual-login');
+          tech.appendChild(createEl('summary', '', 'Dettagli tecnici'));
+          const techBox = createEl('div', 'tech-content');
+          techBox.appendChild(createEl('div', 'tech-row', `ID: ${detail.taskId} · Tipo: ${detail.capability} · Flusso: ${detail.authorPeer} -> ${detail.targetPeer}`));
+          techBox.appendChild(createEl('div', 'tech-row', `Round: ${detail.round || 1} · Tentativi: ${detail.attempts || 0}/${detail.maxAttempts || 3} · Blind: ${detail.blindMode ? 'si' : 'no'}`));
+          if (Array.isArray(detail.allowedFiles) && detail.allowedFiles.length > 0) {
+            techBox.appendChild(createEl('pre', 'code-box', detail.allowedFiles.join('\n')));
+          }
+          if (detail.testReceipt) {
+            techBox.appendChild(createEl('pre', 'code-box', detail.testReceipt));
+          }
+          if (detail.diffPreview) {
+            techBox.appendChild(createEl('pre', 'code-box', detail.diffPreview));
+          }
+          tech.appendChild(techBox);
+          body.appendChild(tech);
+        } catch {
+          clearNode(body);
+          body.appendChild(createEl('div', 'empty', 'Errore di connessione nel caricamento.'));
+        }
+      }
+
+      function closeDetail() {
+        el('detailOverlay').classList.remove('open');
+      }
+
       function renderQrSvg(qr) {
         const ns = 'http://www.w3.org/2000/svg';
         const quiet = 4;
@@ -932,7 +1101,7 @@
         svg.setAttribute('width', '220');
         svg.setAttribute('height', '220');
         svg.setAttribute('role', 'img');
-        svg.setAttribute('aria-label', 'QR Code dashboard Claude Bridge');
+        svg.setAttribute('aria-label', 'Codice QR accesso telefono');
 
         const bg = document.createElementNS(ns, 'rect');
         bg.setAttribute('width', String(total));
@@ -956,33 +1125,29 @@
         return svg;
       }
 
-      let lastSharedUrl = '';
-
       async function openQrModal() {
         const overlay = el('qrOverlay');
         const canvas = el('qrCanvas');
         clearNode(canvas);
-        canvas.appendChild(createEl('div', 'empty', 'Generazione QR...'));
-        el('qrUrlBox').textContent = '';
+        canvas.appendChild(createEl('div', 'empty', 'Preparazione codice QR...'));
         overlay.classList.add('open');
 
         try {
           const res = await fetch('/api/dashboard/share', { credentials: 'same-origin' });
           if (!res.ok) {
             clearNode(canvas);
-            canvas.appendChild(createEl('div', 'empty', `Accesso richiesto (HTTP ${res.status}).`));
+            canvas.appendChild(createEl('div', 'empty', 'Sessione scaduta: accedi prima dal PC.'));
             return;
           }
           const data = await res.json();
-          lastSharedUrl = data.targetUrl || data.localUrl || '';
+          state.lastSharedUrl = data.targetUrl || data.localUrl || '';
           clearNode(canvas);
           if (data.qr && Array.isArray(data.qr.matrix)) {
             canvas.appendChild(renderQrSvg(data.qr));
           }
           el('qrHint').textContent = data.lanEnabled && data.lanUrl
-            ? 'Inquadra con la fotocamera dello smartphone (collegato allo stesso Wi-Fi del PC).'
-            : 'Accesso LAN non attivo: il QR apre solo in locale. Per lo smartphone attiva --dashboard --lan.';
-          el('qrUrlBox').textContent = lastSharedUrl;
+            ? 'Inquadra con la fotocamera dello smartphone (usa solo sulla tua rete Wi-Fi di casa).'
+            : 'Modalità telefono non attiva sul PC: il codice apre solo in locale.';
         } catch {
           clearNode(canvas);
           canvas.appendChild(createEl('div', 'empty', 'Impossibile generare il codice QR.'));
@@ -993,360 +1158,12 @@
         el('qrOverlay').classList.remove('open');
       }
 
-      function classifyEventTone(ev) {
-        const uiKind = ev.uiKind || ev.kind || '';
-        const verdict = ev.payload && ev.payload.verdict ? ev.payload.verdict : '';
-        if (uiKind === 'WAKEUP_FAILED' || uiKind === 'ABANDONED' || verdict === 'CONFLITTO_SOGLIE') {
-          return 'danger';
-        }
-        if (uiKind === 'EXPIRED_REQUEUED' || verdict === 'RICHIEDE_FIX') {
-          return 'warn';
-        }
-        if (uiKind === 'RESULT_SUBMITTED' || uiKind === 'WAKEUP_DISPATCHED') {
-          return 'ok';
-        }
-        return '';
-      }
-
-      function formatEventSummary(ev) {
-        const p = ev.payload || {};
-        if (ev.uiKind === 'RESULT_SUBMITTED') {
-          const cnt = typeof p.findingsCount === 'number' ? ` · ${p.findingsCount} rilievi` : '';
-          return `Esito: ${p.verdict || '--'}${cnt}`;
-        }
-        if (ev.uiKind === 'DISPATCHED') {
-          return `${ev.authorPeer || '--'} -> ${ev.targetPeer || p.targetPeer || '--'} · ${ev.capability || p.capability || '--'}`;
-        }
-        if (ev.uiKind === 'WAKEUP_DISPATCHED') {
-          return p.conversationId ? `Conversazione: ${p.conversationId}` : 'Segnale inviato al Language Server';
-        }
-        if (ev.uiKind === 'WAKEUP_FAILED') {
-          return `Motivo: ${p.reason || 'non disponibile'}`;
-        }
-        if (ev.uiKind === 'LOCK_ACQUIRED' || ev.uiKind === 'LOCK_RELEASED' || ev.uiKind === 'LOCK_EXPIRED') {
-          return p.worktreePath ? `Worktree: ${p.worktreePath}` : 'Lock worktree';
-        }
-        if (ev.authorPeer && ev.targetPeer) {
-          return `${ev.authorPeer} -> ${ev.targetPeer} · ${ev.capability || ''}`.trim();
-        }
-        return ev.senderPeer || 'sistema';
-      }
-
-      function renderHeader(snap) {
-        const daemon = snap.daemon || {};
-        el('daemonMeta').textContent = daemon.port
-          ? `127.0.0.1:${daemon.port} · PID ${daemon.pid || '--'} · attivo da ${formatUptime(daemon.uptimeMs)}`
-          : 'Locale';
-
-        const peers = Array.isArray(snap.activePeers) ? snap.activePeers : [];
-        const agyCount = peers.filter((p) => p.hostKind === 'antigravity').length;
-        const claudeCount = peers.filter((p) => p.hostKind === 'claude-desktop').length;
-
-        const agyBadge = el('peerAgyBadge');
-        agyBadge.textContent = daemon.lsLeasePresent
-          ? `Antigravity: ${agyCount > 0 ? 'attivo' : 'pronto'} (LS OK)`
-          : `Antigravity: ${agyCount > 0 ? 'attivo' : 'in attesa'}`;
-        agyBadge.className = `pill ${agyCount > 0 || daemon.lsLeasePresent ? 'ok' : 'warn'}`;
-
-        const claudeBadge = el('peerClaudeBadge');
-        claudeBadge.textContent = claudeCount > 0 ? `Claude Desktop: ${claudeCount} attivi` : 'Claude Desktop: in attesa';
-        claudeBadge.className = `pill ${claudeCount > 0 ? 'ok' : ''}`;
-
-        const counts = snap.counts || {};
-        el('kpiQueued').textContent = String(counts.queued || 0);
-        el('kpiInProgress').textContent = String(counts.inProgress || 0);
-        el('kpiCompleted').textContent = String(counts.completed || 0);
-        const locks = Array.isArray(snap.activeLocks) ? snap.activeLocks : [];
-        el('kpiLocks').textContent = String(locks.length);
-
-        const ws = Array.isArray(snap.workspaces) ? snap.workspaces : [];
-        el('workspacesMeta').textContent = `${ws.length} workspace autorizzati`;
-      }
-
-      function renderTimeline(snap) {
-        const list = el('timelineList');
-        const events = Array.isArray(snap.events) ? snap.events : [];
-        el('eventsCount').textContent = `${events.length} eventi`;
-        clearNode(list);
-
-        if (events.length === 0) {
-          list.appendChild(createEl('div', 'empty', 'Nessuna comunicazione registrata finora.'));
-          return;
-        }
-
-        for (const ev of events) {
-          const tone = classifyEventTone(ev);
-          const rowClass = tone === 'danger' ? 'event-row error' : tone === 'warn' ? 'event-row alert' : 'event-row';
-          const row = createEl('article', rowClass);
-
-          const top = createEl('div', 'event-top');
-          const badge = createEl('span', `event-kind ${tone}`, KIND_LABELS[ev.uiKind] || ev.uiKind || ev.kind);
-          const time = createEl('span', 'event-time', formatTime(ev.createdAtMs));
-          top.appendChild(badge);
-          top.appendChild(time);
-          row.appendChild(top);
-
-          row.appendChild(createEl('div', '', formatEventSummary(ev)));
-
-          const meta = createEl('div', 'event-meta');
-          meta.appendChild(createEl('span', '', `Mittente: ${ev.senderPeer || 'sistema'}`));
-          if (ev.taskId) {
-            const btn = createEl('button', 'task-link-btn', ev.taskId);
-            btn.type = 'button';
-            btn.addEventListener('click', () => openTaskDetail(ev.taskId));
-            meta.appendChild(btn);
-          }
-          row.appendChild(meta);
-          list.appendChild(row);
-        }
-      }
-
-      function matchesFilter(task) {
-        if (state.taskFilter === 'ACTIVE') return task.status === 'QUEUED' || task.status === 'IN_PROGRESS';
-        if (state.taskFilter === 'COMPLETED') return task.status === 'COMPLETED';
-        if (state.taskFilter === 'ESCALATED') {
-          return task.status === 'ESCALATED_CONFLICT' || task.status === 'FAILED_ABANDONED';
-        }
-        return true;
-      }
-
-      function renderTasks(snap) {
-        const list = el('tasksList');
-        const allTasks = Array.isArray(snap.recentTasks) ? snap.recentTasks : [];
-        const tasks = allTasks.filter(matchesFilter);
-        clearNode(list);
-
-        if (tasks.length === 0) {
-          list.appendChild(createEl('div', 'empty', 'Nessun incarico corrisponde al filtro selezionato.'));
-        } else {
-          for (const task of tasks) {
-            const btn = createEl('button', `task-item${state.selectedTaskId === task.taskId ? ' selected' : ''}`);
-            btn.type = 'button';
-            btn.addEventListener('click', () => openTaskDetail(task.taskId));
-
-            const top = createEl('div', 'task-top');
-            top.appendChild(createEl('span', 'task-id', task.taskId));
-            const statusTone =
-              task.status === 'ESCALATED_CONFLICT' || task.verdict === 'CONFLITTO_SOGLIE'
-                ? 'danger'
-                : task.verdict === 'RICHIEDE_FIX' || task.status === 'IN_PROGRESS'
-                  ? 'warn'
-                  : task.status === 'COMPLETED'
-                    ? 'ok'
-                    : '';
-            const statusLabel = task.verdict ? `${task.status} · ${task.verdict}` : task.status;
-            top.appendChild(createEl('span', `event-kind ${statusTone}`, statusLabel));
-            btn.appendChild(top);
-
-            btn.appendChild(createEl('div', 'task-goal', task.summary || task.goal));
-
-            const sub = createEl('div', 'task-sub');
-            sub.appendChild(createEl('span', '', `${task.authorPeer} -> ${task.targetPeer}`));
-            sub.appendChild(createEl('span', '', task.capability));
-            sub.appendChild(createEl('span', '', formatTime(task.updatedAtMs)));
-            btn.appendChild(sub);
-
-            list.appendChild(btn);
-          }
-        }
-
-        const locks = Array.isArray(snap.activeLocks) ? snap.activeLocks : [];
-        const targetBox = el('locksBox');
-        clearNode(targetBox);
-        if (locks.length === 0) {
-          targetBox.textContent = 'Lock worktree: nessuno attivo.';
-        } else {
-          const text = locks
-            .map((l) => `${l.ownerPeer} su ${l.worktreePath} (scade ${formatTime(l.expiresAtMs)})`)
-            .join(' · ');
-          targetBox.textContent = `Lock attivi (${locks.length}): ${text}`;
-        }
-      }
-
-      function renderChat(snap) {
-        const list = el('chatList');
-        const thread = Array.isArray(snap.chatThread) ? snap.chatThread : [];
-        el('chatCount').textContent = `${thread.length} scambi`;
-
-        // Sync workspace select preserving user choice
-        const wsSelect = el('chatWorkspace');
-        const workspaces = Array.isArray(snap.workspaces) ? snap.workspaces : [];
-        const prevWs = wsSelect.value;
-        clearNode(wsSelect);
-        for (const ws of workspaces) {
-          const opt = document.createElement('option');
-          opt.value = ws.canonicalRoot;
-          opt.textContent = ws.label || ws.canonicalRoot;
-          wsSelect.appendChild(opt);
-        }
-        if (prevWs && workspaces.some((w) => w.canonicalRoot === prevWs)) {
-          wsSelect.value = prevWs;
-        }
-
-        const chatEnabled = snap.webChatEnabled !== false;
-        const activeWeb = Number(snap.activeWebTasksCount || 0);
-        el('chatInput').disabled = !chatEnabled || state.sendingChat;
-        el('chatSendBtn').disabled = !chatEnabled || state.sendingChat || workspaces.length === 0;
-        if (!chatEnabled) {
-          el('chatStatus').textContent = 'Chat web disabilitata (kill switch attivo sul PC).';
-          el('chatStatus').className = 'composer-status err';
-        } else if (!state.sendingChat && el('chatStatus').className.includes('err') && el('chatStatus').textContent.includes('kill switch')) {
-          el('chatStatus').textContent = '';
-          el('chatStatus').className = 'composer-status';
-        } else if (!state.sendingChat && activeWeb > 0) {
-          el('chatStatus').textContent = `Richieste chat attive: ${activeWeb}/3`;
-          el('chatStatus').className = 'composer-status';
-        }
-
-        clearNode(list);
-        if (thread.length === 0) {
-          list.appendChild(createEl('div', 'empty', 'Nessun messaggio ancora. Scrivi sotto per inviare una richiesta di analisi ad Antigravity.'));
-          return;
-        }
-
-        for (const item of thread) {
-          const isHuman = item.origin === 'human-web';
-          const reqBubble = createEl('article', `chat-bubble${isHuman ? ' user' : ''}`);
-          const reqHead = createEl('div', 'chat-head');
-          const senderLabel = isHuman ? 'Tu (Chat Web)' : `${item.authorPeer} -> ${item.targetPeer}`;
-          reqHead.appendChild(createEl('strong', '', senderLabel));
-          reqHead.appendChild(createEl('span', '', `${item.capability} · ${formatTime(item.createdAtMs)}`));
-          reqBubble.appendChild(reqHead);
-          reqBubble.appendChild(createEl('div', 'chat-text', item.goal));
-
-          const reqFoot = createEl('div', 'event-meta');
-          const detailBtn = createEl('button', 'task-link-btn', item.taskId);
-          detailBtn.type = 'button';
-          detailBtn.addEventListener('click', () => openTaskDetail(item.taskId));
-          reqFoot.appendChild(detailBtn);
-          if (!item.summary) {
-            reqFoot.appendChild(createEl('span', '', `Stato: ${item.status}`));
-          }
-          reqBubble.appendChild(reqFoot);
-          list.appendChild(reqBubble);
-
-          if (item.summary || item.verdict) {
-            const toneClass =
-              item.verdict === 'RICHIEDE_FIX' || item.verdict === 'CONFLITTO_SOGLIE'
-                ? ' agent-warn'
-                : ' agent-ok';
-            const repBubble = createEl('article', `chat-bubble${toneClass}`);
-            const repHead = createEl('div', 'chat-head');
-            repHead.appendChild(createEl('strong', '', `${item.targetPeer} · ${item.verdict || item.status}`));
-            repHead.appendChild(createEl('span', '', formatTime(item.updatedAtMs)));
-            repBubble.appendChild(repHead);
-            repBubble.appendChild(createEl('div', 'chat-text', item.summary || `Completato (${item.verdict || item.status})`));
-            if (item.findingsCount > 0) {
-              const moreBtn = createEl('button', 'task-link-btn', `Apri ${item.findingsCount} rilievi`);
-              moreBtn.type = 'button';
-              moreBtn.addEventListener('click', () => openTaskDetail(item.taskId));
-              repBubble.appendChild(moreBtn);
-            }
-            list.appendChild(repBubble);
-          }
-        }
-        list.scrollTop = list.scrollHeight;
-      }
-
-      function renderSnapshot(snap) {
-        state.snapshot = snap;
-        renderHeader(snap);
-        renderChat(snap);
-        renderTimeline(snap);
-        renderTasks(snap);
-      }
-
-      async function openTaskDetail(taskId) {
-        state.selectedTaskId = taskId;
-        if (state.snapshot) renderTasks(state.snapshot);
-        const overlay = el('detailOverlay');
-        const body = el('detailBody');
-        el('detailTitle').textContent = `Incarico ${taskId}`;
-        clearNode(body);
-        body.appendChild(createEl('div', 'empty', 'Caricamento dettaglio...'));
-        overlay.classList.add('open');
-
-        try {
-          const res = await fetch(`/api/dashboard/tasks/${encodeURIComponent(taskId)}`, {
-            credentials: 'same-origin'
-          });
-          if (!res.ok) {
-            clearNode(body);
-            body.appendChild(createEl('div', 'empty', `Impossibile caricare l'incarico (HTTP ${res.status}).`));
-            return;
-          }
-          const detail = await res.json();
-          clearNode(body);
-
-          const kvGrid = createEl('div', 'kv-grid');
-          const pairs = [
-            ['Stato', detail.status || '--'],
-            ['Verdetto', detail.verdict || '--'],
-            ['Flusso', `${detail.authorPeer || '--'} -> ${detail.targetPeer || '--'}`],
-            ['Capacità', detail.capability || '--'],
-            ['Round / Tentativi', `${detail.round || 1} / ${detail.attempts || 0} su ${detail.maxAttempts || 3}`],
-            ['Modalità cieca', detail.blindMode ? 'Attiva' : 'No']
-          ];
-          for (const [k, v] of pairs) {
-            const box = createEl('div', 'kv');
-            box.appendChild(createEl('div', 'kv-k', k));
-            box.appendChild(createEl('div', 'kv-v', v));
-            kvGrid.appendChild(box);
-          }
-          body.appendChild(kvGrid);
-
-          body.appendChild(createEl('div', 'kv-k', 'Obiettivo'));
-          body.appendChild(createEl('pre', 'code-box', detail.goal || '--'));
-
-          if (detail.summary) {
-            body.appendChild(createEl('div', 'kv-k', 'Sintesi risultato'));
-            body.appendChild(createEl('pre', 'code-box', detail.summary));
-          }
-
-          if (Array.isArray(detail.allowedFiles) && detail.allowedFiles.length > 0) {
-            body.appendChild(createEl('div', 'kv-k', 'File autorizzati'));
-            body.appendChild(createEl('pre', 'code-box', detail.allowedFiles.join('\n')));
-          }
-
-          if (Array.isArray(detail.findings) && detail.findings.length > 0) {
-            body.appendChild(createEl('div', 'kv-k', `Rilievi (${detail.findings.length})`));
-            for (const f of detail.findings) {
-              const card = createEl('div', 'finding-card');
-              const head = `${f.severity || 'INFO'}${f.area ? ` · ${f.area}` : ''} — ${f.title || 'Segnalazione'}`;
-              card.appendChild(createEl('strong', '', head));
-              card.appendChild(createEl('div', '', f.detail || ''));
-              body.appendChild(card);
-            }
-          }
-
-          if (detail.testReceipt) {
-            body.appendChild(createEl('div', 'kv-k', 'Esito test'));
-            body.appendChild(createEl('pre', 'code-box', detail.testReceipt));
-          }
-
-          if (detail.diffPreview) {
-            const det = createEl('details');
-            const sum = createEl('summary', '', 'Anteprima diff (espandi)');
-            det.appendChild(sum);
-            det.appendChild(createEl('pre', 'code-box', detail.diffPreview));
-            body.appendChild(det);
-          }
-        } catch {
-          clearNode(body);
-          body.appendChild(createEl('div', 'empty', 'Errore di rete nel caricamento del dettaglio.'));
-        }
-      }
-
-      function closeDetail() {
-        el('detailOverlay').classList.remove('open');
-      }
-
       function connectSse() {
         if (state.eventSource) {
           state.eventSource.close();
           state.eventSource = null;
         }
-        setSseState('warn', 'CONNESSIONE');
+        setConnState('warn', 'Connessione...');
         const es = new EventSource('/api/dashboard/events');
         state.eventSource = es;
 
@@ -1354,16 +1171,16 @@
           try {
             const snap = JSON.parse(ev.data);
             hideBanner();
-            setSseState('ok', 'LIVE');
+            setConnState('ok', 'Connesso');
             renderSnapshot(snap);
           } catch {
-            // Ignore malformed SSE event
+            // Ignore malformed SSE payload
           }
         });
 
         es.onerror = () => {
-          setSseState('warn', 'RICONNESSIONE');
-          showBanner('Connessione in tempo reale interrotta o sessione scaduta. Premi Riconnetti o rigenera il link con --dashboard.');
+          setConnState('warn', 'Riconnessione...');
+          showBanner('Connessione interrotta o sessione scaduta. Premi Riconnetti oppure riapri la chat da Antigravity sul PC.');
         };
       }
 
@@ -1375,7 +1192,7 @@
           try {
             window.history.replaceState(null, '', '/dashboard');
           } catch {
-            // Ignore history API restrictions
+            // Ignore history restrictions
           }
           const authRes = await fetch('/api/dashboard/auth', {
             method: 'POST',
@@ -1384,8 +1201,8 @@
             body: JSON.stringify({ token })
           });
           if (!authRes.ok) {
-            setSseState('danger', 'NON AUTORIZZATO');
-            showBanner('Token dashboard non valido o scaduto. Rigenera il link con: node plugins/claude-bridge/scripts/claude-bridge.mjs --dashboard', true);
+            setConnState('danger', 'Accesso richiesto');
+            showBanner('Codice non valido o scaduto. Riapri la chat da Antigravity sul PC.', true);
             return;
           }
           const authData = await authRes.json().catch(() => ({}));
@@ -1400,13 +1217,14 @@
 
         const snapRes = await fetch('/api/dashboard/snapshot', { credentials: 'same-origin' });
         if (snapRes.status === 401) {
-          setSseState('danger', 'ACCESSO RICHIESTO');
-          showBanner('Sessione assente. Apri il link generato da: node plugins/claude-bridge/scripts/claude-bridge.mjs --dashboard', true);
+          setConnState('danger', 'Accesso richiesto');
+          showBanner('Sessione scaduta: riapri la chat da Antigravity sul PC oppure usa "Accesso manuale con codice" qui sotto.', true);
           return;
         }
         if (snapRes.ok) {
           const snap = await snapRes.json();
           hideBanner();
+          setConnState('ok', 'Connesso');
           el('openQrBtn').classList.add('visible');
           renderSnapshot(snap);
           connectSse();
@@ -1416,33 +1234,57 @@
       function setMobileTab(tab) {
         state.mobileTab = tab;
         const isChat = tab === 'chat';
-        const isTimeline = tab === 'timeline';
-        const isTasks = tab === 'tasks';
         el('tabChat').setAttribute('aria-selected', String(isChat));
-        el('tabTimeline').setAttribute('aria-selected', String(isTimeline));
-        el('tabTasks').setAttribute('aria-selected', String(isTasks));
+        el('tabActivity').setAttribute('aria-selected', String(!isChat));
         el('panelChat').classList.toggle('panel-hidden-mobile', !isChat);
-        el('panelTimeline').classList.toggle('panel-hidden-mobile', !isTimeline);
-        el('panelTasks').classList.toggle('panel-hidden-mobile', !isTasks);
-      }
-
-      function setDesktopSideTab(side) {
-        state.desktopSideTab = side;
-        const showTimeline = side === 'timeline';
-        el('panelTimeline').classList.toggle('panel-side-visible', showTimeline);
-        el('panelTimeline').classList.toggle('panel-side-hidden', !showTimeline);
-        el('panelTasks').classList.toggle('panel-side-visible', !showTimeline);
-        el('panelTasks').classList.toggle('panel-side-hidden', showTimeline);
-        document.querySelectorAll('.subtab-btn').forEach((btn) => {
-          btn.setAttribute('aria-selected', String(btn.dataset.side === side));
-        });
+        el('panelActivity').classList.toggle('panel-hidden-mobile', isChat);
       }
 
       el('tabChat').addEventListener('click', () => setMobileTab('chat'));
-      el('tabTimeline').addEventListener('click', () => setMobileTab('timeline'));
-      el('tabTasks').addEventListener('click', () => setMobileTab('tasks'));
-      document.querySelectorAll('.subtab-btn').forEach((btn) => {
-        btn.addEventListener('click', () => setDesktopSideTab(btn.dataset.side || 'timeline'));
+      el('tabActivity').addEventListener('click', () => setMobileTab('activity'));
+      el('closeDetailBtn').addEventListener('click', closeDetail);
+      el('detailOverlay').addEventListener('click', (e) => {
+        if (e.target === el('detailOverlay')) closeDetail();
+      });
+      el('openQrBtn').addEventListener('click', () => openQrModal().catch(() => {}));
+      el('closeQrBtn').addEventListener('click', closeQrModal);
+      el('qrOverlay').addEventListener('click', (e) => {
+        if (e.target === el('qrOverlay')) closeQrModal();
+      });
+      el('copyQrUrlBtn').addEventListener('click', async () => {
+        if (!state.lastSharedUrl) return;
+        const btn = el('copyQrUrlBtn');
+        try {
+          await navigator.clipboard.writeText(state.lastSharedUrl);
+          btn.textContent = 'Link copiato';
+          setTimeout(() => { btn.textContent = 'Copia link'; }, 1800);
+        } catch {
+          btn.textContent = 'Copia non riuscita';
+        }
+      });
+
+      el('loginTokenBtn').addEventListener('click', async () => {
+        const input = el('tokenInput');
+        const token = extractTokenFromInput(input.value);
+        if (!token) {
+          showBanner('Incolla il codice completo ricevuto dal PC.', true);
+          return;
+        }
+        input.value = '';
+        const authRes = await fetch('/api/dashboard/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ token })
+        });
+        if (!authRes.ok) {
+          showBanner('Codice non valido. Riapri la chat da Antigravity sul PC.', true);
+          return;
+        }
+        bootstrap().catch(() => {});
+      });
+      el('tokenInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') el('loginTokenBtn').click();
       });
 
       el('chatForm').addEventListener('submit', async (e) => {
@@ -1452,7 +1294,6 @@
         const statusEl = el('chatStatus');
         const goal = input.value.trim();
         const workspaceRoot = el('chatWorkspace').value;
-        const capability = el('chatCapability').value || 'repo_scan_1m';
 
         if (!goal) {
           statusEl.textContent = 'Scrivi un messaggio prima di inviare.';
@@ -1469,7 +1310,7 @@
 
         state.sendingChat = true;
         el('chatSendBtn').disabled = true;
-        statusEl.textContent = 'Invio ad Antigravity in corso...';
+        statusEl.textContent = 'Invio in corso...';
         statusEl.className = 'composer-status';
 
         try {
@@ -1480,25 +1321,25 @@
               'X-Dashboard-CSRF': state.csrfToken
             },
             credentials: 'same-origin',
-            body: JSON.stringify({ workspaceRoot, capability, goal })
+            body: JSON.stringify({ workspaceRoot, goal })
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            statusEl.textContent = data.error || `Invio rifiutato (HTTP ${res.status}).`;
+            statusEl.textContent = LABELS.httpErrors[res.status] || 'Impossibile inviare il messaggio al momento.';
             statusEl.className = 'composer-status err';
             return;
           }
           input.value = '';
           statusEl.textContent = data.wakeupStatus === 'DISPATCHED_TO_LS'
-            ? `Inviato (${data.task.taskId}) · Antigravity risvegliato.`
-            : `Inviato in coda (${data.task.taskId}).`;
+            ? 'Messaggio inviato · Antigravity ci sta lavorando...'
+            : 'Messaggio salvato · Apri Antigravity sul PC per elaborarlo.';
           statusEl.className = 'composer-status';
         } catch {
           statusEl.textContent = 'Errore di rete durante l\'invio.';
           statusEl.className = 'composer-status err';
         } finally {
           state.sendingChat = false;
-          el('chatSendBtn').disabled = false;
+          if (state.snapshot) renderChat(state.snapshot);
         }
       });
 
@@ -1507,77 +1348,30 @@
           el('chatForm').requestSubmit();
         }
       });
-      el('closeDetailBtn').addEventListener('click', closeDetail);
-      el('detailOverlay').addEventListener('click', (e) => {
-        if (e.target === el('detailOverlay')) closeDetail();
-      });
-      el('openQrBtn').addEventListener('click', () => {
-        openQrModal().catch(() => {});
-      });
-      el('closeQrBtn').addEventListener('click', closeQrModal);
-      el('qrOverlay').addEventListener('click', (e) => {
-        if (e.target === el('qrOverlay')) closeQrModal();
-      });
-      el('copyQrUrlBtn').addEventListener('click', async () => {
-        if (!lastSharedUrl) return;
-        const btn = el('copyQrUrlBtn');
-        try {
-          await navigator.clipboard.writeText(lastSharedUrl);
-          btn.textContent = 'Link copiato';
-          setTimeout(() => { btn.textContent = 'Copia link'; }, 1800);
-        } catch {
-          btn.textContent = 'Seleziona e copia sopra';
-        }
-      });
-      el('loginTokenBtn').addEventListener('click', async () => {
-        const input = el('tokenInput');
-        const token = extractTokenFromInput(input.value);
-        if (!token) {
-          showBanner('Incolla il token (64 caratteri) oppure l\'intero URL con #token=...', true);
-          return;
-        }
-        input.value = '';
-        const authRes = await fetch('/api/dashboard/auth', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ token })
+
+      document.querySelectorAll('.filter-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.filter = btn.dataset.filter || 'ALL';
+          document.querySelectorAll('.filter-btn').forEach((other) => {
+            other.setAttribute('aria-pressed', String(other === btn));
+          });
+          if (state.snapshot) renderActivity(state.snapshot);
         });
-        if (!authRes.ok) {
-          showBanner('Token non valido. Copia il link dal pannello Antigravity o da --dashboard --lan.', true);
-          return;
-        }
-        bootstrap().catch(() => {});
       });
-      el('tokenInput').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') el('loginTokenBtn').click();
-      });
+
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           closeDetail();
           closeQrModal();
         }
       });
-      el('reconnectBtn').addEventListener('click', () => {
-        bootstrap().catch(() => {});
-      });
-      window.addEventListener('hashchange', () => {
-        bootstrap().catch(() => {});
-      });
 
-      document.querySelectorAll('.filter-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state.taskFilter = btn.dataset.filter || 'ALL';
-          document.querySelectorAll('.filter-btn').forEach((other) => {
-            other.setAttribute('aria-pressed', String(other === btn));
-          });
-          if (state.snapshot) renderTasks(state.snapshot);
-        });
-      });
+      el('reconnectBtn').addEventListener('click', () => bootstrap().catch(() => {}));
+      window.addEventListener('hashchange', () => bootstrap().catch(() => {}));
 
       bootstrap().catch(() => {
-        setSseState('danger', 'ERRORE');
-        showBanner('Impossibile contattare il server locale Claude Bridge.', true);
+        setConnState('danger', 'Non connesso');
+        showBanner('Impossibile contattare il PC. Verifica che Antigravity sia aperto e riprova.', true);
       });
     })();
   </script>

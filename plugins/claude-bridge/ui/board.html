@@ -322,11 +322,10 @@
       </div>
     </header>
 
-    <nav class="filter-strip" aria-label="Filtri coda Claude Bridge">
-      <button id="filter-all" class="filter-btn" type="button" data-filter="all" aria-pressed="true">Tutti</button>
-      <button id="filter-queued" class="filter-btn" type="button" data-filter="queued" aria-pressed="false">Coda</button>
-      <button id="filter-reviews" class="filter-btn" type="button" data-filter="reviews" aria-pressed="false">Revisioni</button>
-      <button id="filter-locks" class="filter-btn" type="button" data-filter="locks" aria-pressed="false">Lock</button>
+    <nav class="filter-strip" aria-label="Filtri attività">
+      <button id="filter-all" class="filter-btn" type="button" data-filter="all" aria-pressed="true">Tutte</button>
+      <button id="filter-queued" class="filter-btn" type="button" data-filter="queued" aria-pressed="false">In corso</button>
+      <button id="filter-reviews" class="filter-btn" type="button" data-filter="reviews" aria-pressed="false">Completate</button>
     </nav>
 
     <main id="board-primary-canvas" class="board-canvas" data-primary-canvas data-active-filter="all"></main>
@@ -453,20 +452,16 @@
       }
 
       function buildStatusCard(snap) {
-        const peersText = snap.activePeers.length > 0
-          ? snap.activePeers.map((p) => p.hostKind).join(' · ')
-          : 'Nessun peer attivo';
         const wsCount = snap.workspaces.length;
+        const activeCount = (snap.counts.queued || 0) + (snap.counts.inProgress || 0);
         const children = [
           el('div', { className: 'card-header' }, [
             el('h2', { className: 'card-title' }, ['Stato Collegamento']),
-            el('span', { className: 'card-meta' }, [`${wsCount} repo`])
+            el('span', { className: 'card-meta' }, [`${wsCount} ${wsCount === 1 ? 'progetto' : 'progetti'}`])
           ]),
           el('div', { className: 'kv-row' }, [
-            el('span', { className: 'badge' }, [`Peer: ${peersText}`]),
-            el('span', { className: 'badge' }, [`Coda: ${snap.counts.queued}`]),
-            el('span', { className: 'badge' }, [`Attivi: ${snap.counts.inProgress}`]),
-            el('span', { className: 'badge badge-ok' }, [`Chiusi: ${snap.counts.completed}`])
+            el('span', { className: 'badge' }, [`In corso: ${activeCount}`]),
+            el('span', { className: 'badge badge-ok' }, [`Completate: ${snap.counts.completed || 0}`])
           ])
         ];
         if (snap.dashboardShare && snap.dashboardShare.localUrl) {
@@ -479,7 +474,7 @@
                 b.textContent = 'Copiato';
                 setTimeout(() => { b.textContent = label; }, 1600);
               } catch {
-                b.textContent = 'Usa --dashboard';
+                b.textContent = 'Copia non riuscita';
               }
             });
             return b;
@@ -493,24 +488,34 @@
         return el('section', { className: 'card' }, children);
       }
 
+      const BOARD_LABELS = {
+        QUEUED: 'In attesa',
+        IN_PROGRESS: 'In lavorazione',
+        COMPLETED: 'Fatto',
+        ESCALATED_CONFLICT: 'Serve il tuo aiuto',
+        APPROVATO: 'Tutto ok',
+        COMPLETATO: 'Fatto',
+        RICHIEDE_FIX: 'Da correggere',
+        CONFLITTO_SOGLIE: 'Serve una tua decisione',
+        antigravity: 'Antigravity',
+        'claude-desktop': 'Claude'
+      };
+
       function buildTaskCard(task) {
         const verdictClass =
-          task.verdict === 'APPROVATO'
+          task.verdict === 'APPROVATO' || task.status === 'COMPLETED'
             ? 'badge badge-ok'
-            : task.verdict === 'RICHIEDE_FIX' || task.verdict === 'CONFLITTO_SOGLIE'
+            : task.verdict === 'RICHIEDE_FIX' || task.verdict === 'CONFLITTO_SOGLIE' || task.status === 'IN_PROGRESS'
               ? 'badge badge-warn'
               : 'badge';
+        const statusText = BOARD_LABELS[task.verdict] || BOARD_LABELS[task.status] || 'In attesa';
+        const whoText = BOARD_LABELS[task.targetPeer] || 'Assistente';
         return el('article', { className: 'card' }, [
           el('div', { className: 'card-header' }, [
-            el('h2', { className: 'card-title' }, [`${task.authorPeer} -> ${task.targetPeer}`]),
-            el('span', { className: 'card-meta' }, [`${task.round} round`])
+            el('h2', { className: 'card-title' }, [whoText]),
+            el('span', { className: verdictClass }, [statusText])
           ]),
-          el('p', { className: 'card-body' }, [task.goal]),
-          el('div', { className: 'kv-row' }, [
-            el('span', { className: 'badge' }, [task.capability]),
-            el('span', { className: verdictClass }, [task.verdict || task.status]),
-            task.blindMode ? el('span', { className: 'badge' }, ['Revisione cieca']) : null
-          ])
+          el('p', { className: 'card-body' }, [task.summary || task.goal])
         ]);
       }
 
@@ -562,18 +567,14 @@
           if (state.activeFilter === 'queued') {
             filteredTasks = filteredTasks.filter((t) => t.status === 'QUEUED' || t.status === 'IN_PROGRESS');
           } else if (state.activeFilter === 'reviews') {
-            filteredTasks = filteredTasks.filter((t) => t.blindMode || t.capability === 'blind_diff_review');
+            filteredTasks = filteredTasks.filter((t) => t.status === 'COMPLETED');
           }
 
           if (filteredTasks.length === 0) {
-            nodes.push(el('section', { className: 'card' }, [el('p', { className: 'empty-note' }, ['Nessun incarico per il filtro selezionato.'])]));
+            nodes.push(el('section', { className: 'card' }, [el('p', { className: 'empty-note' }, ['Nessuna attività per questo filtro.'])]));
           } else {
             const grid = el('div', { className: 'cards-grid' }, filteredTasks.slice(0, 3).map(buildTaskCard));
             nodes.push(grid);
-          }
-
-          if (state.activeFilter === 'all' && snap.activeLocks.length > 0) {
-            nodes.push(buildLockCard(snap.activeLocks[0]));
           }
         }
 

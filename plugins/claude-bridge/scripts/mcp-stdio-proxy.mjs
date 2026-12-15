@@ -255,27 +255,13 @@ async function main() {
     sseAbort.signal
   );
 
-  const postJsonRpc = async (parsed, { isInit = false } = {}) => {
-    const res = await fetch(daemonInfo.endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${daemonInfo.token}`,
-        'X-Bridge-Peer': opts.peerKind,
-        ...(sessionId && !isInit ? { 'Mcp-Session-Id': sessionId } : {})
-      },
-      body: JSON.stringify(parsed),
-      signal: AbortSignal.timeout(50000)
-    });
-    const nextSid = res.headers.get('mcp-session-id');
-    if (nextSid) sessionId = nextSid;
-    if (isInit && res.ok) {
-      clientInitialized = true;
-    }
-    if (res.status === 202) return;
-    const text = await res.text();
-    if (text.trim()) {
-      process.stdout.write(`${text.trim()}\n`);
+  const isSessionLostResponse = (status, text) => {
+    if (status !== 400) return false;
+    try {
+      const body = JSON.parse(text);
+      return body?.error?.code === -32000 && /Mcp-Session-Id/i.test(String(body?.error?.message || ''));
+    } catch {
+      return false;
     }
   };
 
@@ -296,7 +282,56 @@ async function main() {
       signal: AbortSignal.timeout(5000)
     });
     const nextSid = res.headers.get('mcp-session-id');
+    if (!res.ok || !nextSid) {
+      throw new Error(`Bridge session re-initialization failed (HTTP ${res.status}).`);
+    }
+    sessionId = nextSid;
+  };
+
+  // Shared lock: concurrent requests that all lost the session trigger ONE re-initialize.
+  let reinitPromise = null;
+  const reinitializeShared = () => {
+    if (!reinitPromise) {
+      reinitPromise = silentReinitialize().finally(() => {
+        reinitPromise = null;
+      });
+    }
+    return reinitPromise;
+  };
+
+  const postJsonRpc = async (parsed, { isInit = false, retriedSession = false } = {}) => {
+    const usedSessionId = sessionId;
+    const res = await fetch(daemonInfo.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${daemonInfo.token}`,
+        'X-Bridge-Peer': opts.peerKind,
+        ...(usedSessionId && !isInit ? { 'Mcp-Session-Id': usedSessionId } : {})
+      },
+      body: JSON.stringify(parsed),
+      signal: AbortSignal.timeout(50000)
+    });
+    const nextSid = res.headers.get('mcp-session-id');
     if (nextSid) sessionId = nextSid;
+    if (isInit && res.ok) {
+      clientInitialized = true;
+    }
+    if (res.status === 202) return;
+    const text = await res.text();
+
+    // Daemon restarted behind a live proxy: HTTP 400 "Missing or invalid Mcp-Session-Id".
+    // Re-initialize once (or reuse a re-init a concurrent request already did) and retry once.
+    if (!isInit && !retriedSession && clientInitialized && isSessionLostResponse(res.status, text)) {
+      if (sessionId === usedSessionId) {
+        await reinitializeShared();
+      }
+      return postJsonRpc(parsed, { isInit, retriedSession: true });
+    }
+
+    if (text.trim()) {
+      process.stdout.write(`${text.trim()}\n`);
+    }
   };
 
   const forwardLine = async (rawLine) => {
@@ -360,7 +395,11 @@ async function main() {
 
       await refreshDaemonInfo();
       if (!isInit && clientInitialized) {
-        await silentReinitialize();
+        try {
+          await reinitializeShared();
+        } catch {
+          // postJsonRpc below retries the re-initialize once on a session-lost response
+        }
       }
       await postJsonRpc(parsed, { isInit });
     }

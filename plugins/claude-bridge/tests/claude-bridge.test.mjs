@@ -1604,3 +1604,196 @@ function listPrivateLanIpv4AddressesForTest() {
   }
   return null;
 }
+
+describe('claude-bridge stability: proxy session recovery, persistent LAN, idle guard, chat defaults', () => {
+  const adminHdr = (port, token) => ({ Host: `127.0.0.1:${port}`, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+  const setLan = (daemon, enabled) =>
+    rawHttp(daemon.port, {
+      method: 'POST',
+      path: '/admin/dashboard-lan',
+      headers: adminHdr(daemon.port, daemon.token),
+      body: JSON.stringify({ enabled, port: 0 })
+    });
+
+  it('proxy transparently re-initializes after the daemon restarts (HTTP 400 Mcp-Session-Id) and retries once', async () => {
+    const stateDir = makeTempDir('cb-reinit-');
+    let daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    const fixedPort = daemon.port;
+    const proxy = spawn(process.execPath, [PROXY_SCRIPT, '--peer', 'claude-desktop', '--state-dir', stateDir], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    const lines = [];
+    const rl = createInterface({ input: proxy.stdout });
+    const lineEmitter = new EventEmitter();
+    rl.on('line', (l) => {
+      const parsed = JSON.parse(l);
+      lines.push(parsed);
+      lineEmitter.emit('msg', parsed);
+    });
+    const waitForId = (id) =>
+      new Promise((resWait, rejWait) => {
+        const hit = lines.find((m) => m.id === id);
+        if (hit) return resWait(hit);
+        const timer = setTimeout(() => rejWait(new Error(`Timeout waiting for proxy response id=${id}`)), 12000);
+        const onMsg = (msg) => {
+          if (msg.id === id) {
+            clearTimeout(timer);
+            lineEmitter.off('msg', onMsg);
+            resWait(msg);
+          }
+        };
+        lineEmitter.on('msg', onMsg);
+      });
+    const call = (id) =>
+      proxy.stdin.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'bridge_status', arguments: {} } })}\n`
+      );
+
+    try {
+      proxy.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+      assert.equal((await waitForId(1)).result.serverInfo.name, 'claude-bridge-broker');
+      call(2);
+      assert.equal((await waitForId(2)).result.structuredContent.sessionActive, true);
+
+      // Restart the daemon on the same port + state dir: the proxy's session id is now unknown to it.
+      await daemon.close();
+      daemon = await startBridgeDaemon({ stateDir, port: fixedPort, idleMs: 0, env: {} });
+
+      // Two concurrent calls must both succeed (shared single re-initialize), with no session error leaked.
+      call(3);
+      call(4);
+      const [r3, r4] = await Promise.all([waitForId(3), waitForId(4)]);
+      for (const r of [r3, r4]) {
+        assert.equal(r.error, undefined, `unexpected error: ${JSON.stringify(r.error)}`);
+        assert.equal(r.result.structuredContent.sessionActive, true);
+      }
+    } finally {
+      rl.close();
+      proxy.stdin.end();
+      await new Promise((resExit) => proxy.once('exit', resExit));
+      await daemon.close();
+    }
+  });
+
+  it('persists the LAN dashboard across restarts, honors disable and autoRestoreLan:false, and is not idled out while on', async () => {
+    const stateDir = makeTempDir('cb-lanpersist-');
+    let daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    let lanPort;
+    try {
+      const on = await setLan(daemon, true);
+      assert.equal(on.status, 200);
+      lanPort = JSON.parse(on.text).port;
+      assert.ok(lanPort > 0);
+    } finally {
+      await daemon.close();
+    }
+
+    // Restart: LAN listener is restored automatically on the saved port.
+    daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    try {
+      const again = JSON.parse((await setLan(daemon, true)).text);
+      assert.equal(again.port, lanPort, 'same saved LAN port reused');
+      const probe = await rawHttp(lanPort, { path: '/health', headers: { Host: `127.0.0.1:${lanPort}` } });
+      assert.equal(probe.status, 404, 'LAN listener is up (and exposes only dashboard routes)');
+
+      // Disable cleanly and persist the off state.
+      const off = await setLan(daemon, false);
+      assert.equal(JSON.parse(off.text).enabled, false);
+      await assert.rejects(rawHttp(lanPort, { path: '/health', headers: { Host: `127.0.0.1:${lanPort}` } }));
+    } finally {
+      await daemon.close();
+    }
+
+    daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {} });
+    try {
+      await assert.rejects(
+        rawHttp(lanPort, { path: '/health', headers: { Host: `127.0.0.1:${lanPort}` } }),
+        'LAN stays off after an explicit disable'
+      );
+      assert.equal(daemon.store.db.prepare("SELECT value FROM session_meta WHERE key = 'dashboard_lan_enabled'").get().value, '0');
+      await setLan(daemon, true);
+    } finally {
+      await daemon.close();
+    }
+
+    // Opt-out of auto restore
+    daemon = await startBridgeDaemon({ stateDir, port: 0, idleMs: 0, env: {}, autoRestoreLan: false });
+    try {
+      await assert.rejects(rawHttp(lanPort, { path: '/health', headers: { Host: `127.0.0.1:${lanPort}` } }));
+    } finally {
+      await daemon.close();
+    }
+
+    // Idle guard: with LAN on the daemon outlives its idle window; without LAN it shuts down.
+    const idleLanDir = makeTempDir('cb-idle-lan-');
+    const withLan = await startBridgeDaemon({ stateDir: idleLanDir, port: 0, idleMs: 150, env: {} });
+    try {
+      assert.equal((await setLan(withLan, true)).status, 200);
+      await new Promise((r) => setTimeout(r, 700));
+      const h = await rawHttp(withLan.port, { path: '/health', headers: adminHdr(withLan.port, withLan.token) });
+      assert.equal(h.status, 200, 'daemon still alive after several idle windows');
+    } finally {
+      await withLan.close();
+    }
+    const idleDir = makeTempDir('cb-idle-nolan-');
+    const noLan = await startBridgeDaemon({ stateDir: idleDir, port: 0, idleMs: 150, env: {} });
+    try {
+      await new Promise((r) => setTimeout(r, 700));
+      await assert.rejects(rawHttp(noLan.port, { path: '/health', headers: adminHdr(noLan.port, noLan.token) }));
+    } finally {
+      await noLan.close();
+    }
+  });
+
+  it('accepts chat without a capability field and returns readable Italian errors', async () => {
+    const stateDir = makeTempDir('cb-chat-default-');
+    const repoDir = join(stateDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    const daemon = await startBridgeDaemon({
+      stateDir,
+      port: 0,
+      idleMs: 0,
+      env: {},
+      wakeAntigravityFn: async () => ({ wakeupStatus: 'DISPATCHED_TO_LS', conversationId: 'c1' })
+    });
+    const port = daemon.port;
+    try {
+      daemon.store.allowWorkspace(repoDir, { label: 'repo' });
+      const login = await rawHttp(port, {
+        method: 'POST',
+        path: '/api/dashboard/auth',
+        headers: { 'Content-Type': 'application/json', Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port}` },
+        body: JSON.stringify({ token: daemon.dashboardToken })
+      });
+      const { csrfToken } = JSON.parse(login.text);
+      const headers = {
+        Host: `127.0.0.1:${port}`,
+        Origin: `http://127.0.0.1:${port}`,
+        Cookie: login.headers['set-cookie'][0].split(';')[0],
+        'Content-Type': 'application/json',
+        'X-Dashboard-CSRF': csrfToken
+      };
+      const send = (payload, h = headers) => rawHttp(port, { method: 'POST', path: '/api/dashboard/chat', headers: h, body: JSON.stringify(payload) });
+
+      const ok = await send({ goal: 'Controlla il progetto', workspaceRoot: repoDir });
+      assert.equal(ok.status, 201);
+      assert.equal(JSON.parse(ok.text).task.capability, 'repo_scan_1m');
+
+      const tooLong = JSON.parse((await send({ goal: 'x'.repeat(4001), workspaceRoot: repoDir })).text);
+      assert.match(tooLong.userMessage, /1 a 4000 caratteri/);
+      const noProject = JSON.parse((await send({ goal: 'ciao' })).text);
+      assert.equal(noProject.userMessage, 'Scegli un progetto.');
+      const badCsrf = JSON.parse((await send({ goal: 'ciao', workspaceRoot: repoDir }, { ...headers, 'X-Dashboard-CSRF': 'f'.repeat(64) })).text);
+      assert.match(badCsrf.userMessage, /ricarica la pagina/);
+      const noCookie = JSON.parse((await send({ goal: 'ciao', workspaceRoot: repoDir }, { ...headers, Cookie: 'claude_bridge_dash=nope' })).text);
+      assert.match(noCookie.userMessage, /Sessione scaduta/);
+      const foreign = JSON.parse((await send({ goal: 'ciao', workspaceRoot: join(stateDir, 'altrove') })).text);
+      assert.equal(foreign.userMessage, 'Questo progetto non è autorizzato.');
+      daemon.store.setWebChatEnabled(false, 'test');
+      assert.match(JSON.parse((await send({ goal: 'ciao', workspaceRoot: repoDir })).text).userMessage, /in pausa/);
+    } finally {
+      await daemon.close();
+    }
+  });
+});
