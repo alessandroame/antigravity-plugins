@@ -147,7 +147,7 @@ export function createClaudeCliWakeup({
       '--output-format',
       'json',
       '--permission-mode',
-      'plan',
+      'default',
       '--allowedTools',
       'Read,Grep,Glob,mcp__claude-bridge__bridge_claim_task,mcp__claude-bridge__bridge_submit_result,mcp__claude-bridge__bridge_renew_claim',
       '--disallowedTools',

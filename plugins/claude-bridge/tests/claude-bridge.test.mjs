@@ -1939,7 +1939,7 @@ describe('claude-bridge stability: proxy session recovery, persistent LAN, idle 
       const call = spawns[0];
       assert.equal(call.opts.shell, false);
       assert.equal(call.opts.windowsHide, true);
-      assert.ok(call.args.includes('--permission-mode') && call.args.includes('plan'));
+      assert.ok(call.args.includes('--permission-mode') && call.args.includes('default'));
       assert.ok(call.args.includes('--strict-mcp-config'));
       assert.ok(call.args.includes('--disallowedTools'));
       assert.ok(!call.args.includes('--dangerously-skip-permissions'));
