@@ -1796,4 +1796,157 @@ describe('claude-bridge stability: proxy session recovery, persistent LAN, idle 
       await daemon.close();
     }
   });
+
+  it('enforces opt-in read-only Claude CLI auto-wakeup with strict flags, FIFO cap, and loopback-only admin', async () => {
+    const stateDir = makeTempDir('cb-claude-wake-');
+    const repoDir = join(stateDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    const spawns = [];
+    const fakeSpawn = (exe, args, opts) => {
+      const child = new EventEmitter();
+      child.pid = 99999;
+      let stdinText = '';
+      child.stdin = {
+        write(chunk) { stdinText += String(chunk); },
+        end() {}
+      };
+      child.stdout = new EventEmitter();
+      child.stdout.pause = () => {};
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      const cfgIdx = args.indexOf('--mcp-config');
+      const cfgPath = cfgIdx >= 0 ? args[cfgIdx + 1] : null;
+      const cfgExistsAtSpawn = cfgPath ? existsSync(cfgPath) : false;
+      spawns.push({ exe, args, opts, stdinText, cfgPath, cfgExistsAtSpawn });
+      setTimeout(() => child.emit('close', 0), 30);
+      return child;
+    };
+
+    const daemon = await startBridgeDaemon({
+      stateDir,
+      port: 0,
+      idleMs: 0,
+      env: {},
+      claudeSpawnFn: fakeSpawn,
+      findClaudeExeFn: () => 'C:\\fake\\Claude-Data\\claude_test\\claude-code\\2.1\\abc\\claude.exe',
+      claudeWakeupGraceMs: 25
+    });
+    const port = daemon.port;
+    try {
+      daemon.store.allowWorkspace(repoDir, { label: 'repo' });
+      assert.equal(daemon.store.isClaudeWakeupEnabled(), false, 'must start OFF by default');
+
+      // Initialize an Antigravity MCP session
+      const initRes = await rawHttp(port, {
+        method: 'POST',
+        path: '/mcp',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Authorization: `Bearer ${daemon.tokens.antigravity}`,
+          'Content-Type': 'application/json',
+          'X-Bridge-Peer': 'antigravity'
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }
+        })
+      });
+      const sid = initRes.headers['mcp-session-id'];
+      const dispatch = async (id, args) => {
+        const res = await rawHttp(port, {
+          method: 'POST',
+          path: '/mcp',
+          headers: {
+            Host: `127.0.0.1:${port}`,
+            Authorization: `Bearer ${daemon.tokens.antigravity}`,
+            'Content-Type': 'application/json',
+            'X-Bridge-Peer': 'antigravity',
+            'Mcp-Session-Id': sid
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'bridge_dispatch_task', arguments: args } })
+        });
+        return JSON.parse(res.text).result.structuredContent;
+      };
+
+      // 1. Default OFF: must NOT spawn
+      const offRes = await dispatch(2, {
+        workspaceRoot: repoDir,
+        capability: 'plan_stress_test',
+        target: 'claude-desktop',
+        goal: 'Check plan while OFF'
+      });
+      assert.equal(offRes.wakeupStatus, 'QUEUED');
+      assert.ok(offRes.nextStepHint);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(spawns.length, 0);
+
+      // 2. Enable via loopback admin (and confirm LAN rejects /admin/claude-wakeup with 404)
+      const lanOn = await rawHttp(port, {
+        method: 'POST',
+        path: '/admin/dashboard-lan',
+        headers: { Host: `127.0.0.1:${port}`, Authorization: `Bearer ${daemon.tokens.antigravity}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, port: 0 })
+      });
+      const lanPort = JSON.parse(lanOn.text).port;
+      const adminOnLan = await rawHttp(lanPort, {
+        method: 'POST',
+        path: '/admin/claude-wakeup',
+        headers: { Host: `127.0.0.1:${lanPort}`, Authorization: `Bearer ${daemon.tokens.antigravity}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true })
+      });
+      assert.equal(adminOnLan.status, 404);
+
+      const enableRes = await rawHttp(port, {
+        method: 'POST',
+        path: '/admin/claude-wakeup',
+        headers: { Host: `127.0.0.1:${port}`, Authorization: `Bearer ${daemon.tokens.antigravity}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true })
+      });
+      assert.equal(enableRes.status, 200);
+      assert.equal(daemon.store.isClaudeWakeupEnabled(), true);
+
+      // 3. Write capability (surgical_worktree_code) and round 2 must NEVER auto-wake
+      const writeRes = await dispatch(3, {
+        workspaceRoot: repoDir,
+        capability: 'surgical_worktree_code',
+        target: 'claude-desktop',
+        goal: 'Edit file'
+      });
+      assert.equal(writeRes.wakeupStatus, 'QUEUED');
+      const round2Res = await dispatch(4, {
+        workspaceRoot: repoDir,
+        capability: 'plan_stress_test',
+        target: 'claude-desktop',
+        round: 2,
+        goal: 'Round 2 plan'
+      });
+      assert.equal(round2Res.wakeupStatus, 'QUEUED');
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(spawns.length, 0);
+
+      // 4. Read-only capability (plan_stress_test) triggers fail-closed CLI spawn
+      const roRes = await dispatch(5, {
+        workspaceRoot: repoDir,
+        capability: 'plan_stress_test',
+        target: 'claude-desktop',
+        goal: 'Review plan read-only'
+      });
+      assert.equal(roRes.wakeupStatus, 'DISPATCHED_TO_CLAUDE_CLI');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(spawns.length, 1);
+      const call = spawns[0];
+      assert.equal(call.opts.shell, false);
+      assert.equal(call.opts.windowsHide, true);
+      assert.ok(call.args.includes('--permission-mode') && call.args.includes('plan'));
+      assert.ok(call.args.includes('--strict-mcp-config'));
+      assert.ok(call.args.includes('--disallowedTools'));
+      assert.ok(!call.args.includes('--dangerously-skip-permissions'));
+      assert.equal(call.cfgExistsAtSpawn, true);
+      assert.equal(existsSync(call.cfgPath), false, 'temporary mcp-config file must be deleted after exit');
+    } finally {
+      await daemon.close();
+    }
+  });
 });

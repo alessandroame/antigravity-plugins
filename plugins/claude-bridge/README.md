@@ -13,7 +13,7 @@ Plugin pure-skill + MCP (`0 B` di regole inline) per la collaborazione bidirezio
 ## Modello Asimmetrico di Attivazione (Push vs Pull)
 
 - **`Claude Desktop -> Antigravity` (Push attivo)**: quando Claude Desktop invia `/bridge-ask-agy` (`bridge_dispatch_task`), il Broker tenta il risveglio automatico di Antigravity tramite `ConversationService` usando `~/.gemini/antigravity/bridge/ls-lease.json` (aggiornato automaticamente da `claude-bridge.mjs --doctor` / `--refresh-ls-lease`). Se il lease è assente o scaduto, il risultato include un campo `warning` esplicito e l'incarico resta salvato in coda su SQLite.
-- **`Antigravity -> Claude Desktop` (Pull intenzionale via GUI)**: poiché il plugin opera esclusivamente tramite proxy MCP verso **Claude Desktop GUI** senza avviare sottoprocessi CLI (`claude -p`), Claude Desktop non rimane in ascolto passivo in background. Gli incarichi accodati da Antigravity restano persistenti su SQLite e vanno prelevati in Claude Desktop avviando `/bridge-inbox` su richiesta (oppure durante una finestra `/bridge-worker` attiva di ~90 s).
+- **`Antigravity -> Claude Desktop` (Pull di default + Risveglio `opt-in` sola analisi)**: di default Claude Desktop opera in modalità pull (`claude_wakeup_enabled = OFF` ad ogni avvio del demone). Su scelta esplicita dell'utente (`--claude-wakeup-on`, kill switch `--claude-wakeup-off` solo da loopback), il Broker può avviare il binario `claude.exe` embedded di Claude Desktop **esclusivamente per capability di sola lettura** (`plan_stress_test`, `blind_diff_review`) con `--permission-mode plan`, `--disallowedTools Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch`, `--strict-mcp-config`, max `1` processo attivo, tetto `6/ora` e mai per incarichi `human-web` o scrittura (`surgical_worktree_code`).
 
 ## Comandi Principali
 
@@ -26,7 +26,10 @@ node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --allow-wo
 
 # 3. Anteprima e registrazione sicura in claude_desktop_config.json (con backup automatico)
 node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --install-claude-desktop --dry-run
-node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --install-claude-desktop --confirm
+# 4. Dashboard Web e Chat v2 (locale e LAN) + Risveglio opt-in Claude (solo analisi)
+node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --dashboard --lan
+node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --claude-wakeup-on
+node ~/.gemini/config/plugins/claude-bridge/scripts/claude-bridge.mjs --claude-wakeup-off
 ```
 
 ## Prompt MCP in Claude Desktop

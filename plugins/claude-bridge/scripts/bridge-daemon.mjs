@@ -6,13 +6,16 @@
  * and triggers Antigravity active wakeups via local `ConversationService`.
  */
 
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs';
@@ -26,10 +29,268 @@ import { encodeQrMatrix } from '../core/qr-svg.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_UI_PATH = resolve(__dirname, '..', 'ui', 'board.html');
+const DEFAULT_PROXY_PATH = resolve(__dirname, 'mcp-stdio-proxy.mjs');
 const DEFAULT_IDLE_MS = 2 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const LOOPBACK_ADDRESS_RX = /^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{2,5})$/i;
 const DEFAULT_DASHBOARD_LAN_PORT = 8765;
+const CLAUDE_WAKEUP_READONLY_CAPABILITIES = new Set(['plan_stress_test', 'blind_diff_review']);
+const CLAUDE_WAKEUP_MAX_PER_HOUR = 6;
+const CLAUDE_WAKEUP_GRACE_MS = 2000;
+const CLAUDE_WAKEUP_TIMEOUT_MS = 180000;
+const CLAUDE_WAKEUP_MAX_OUTPUT_BYTES = 256 * 1024;
+
+export function findEmbeddedClaudeCodeExe(env = process.env) {
+  const localAppData = env?.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  const claudeDataDir = join(localAppData, 'Claude-Data');
+  if (!existsSync(claudeDataDir)) return null;
+  const matches = [];
+  try {
+    for (const prof of readdirSync(claudeDataDir, { withFileTypes: true })) {
+      if (!prof.isDirectory() || !/^claude_/i.test(prof.name)) continue;
+      const ccRoot = join(claudeDataDir, prof.name, 'claude-code');
+      if (!existsSync(ccRoot)) continue;
+      for (const ver of readdirSync(ccRoot, { withFileTypes: true })) {
+        if (!ver.isDirectory()) continue;
+        const verDir = join(ccRoot, ver.name);
+        for (const hash of readdirSync(verDir, { withFileTypes: true })) {
+          if (!hash.isDirectory()) continue;
+          const exePath = join(verDir, hash.name, 'claude.exe');
+          if (existsSync(exePath)) {
+            try {
+              matches.push({ exePath, mtimeMs: statSync(exePath).mtimeMs });
+            } catch {
+              matches.push({ exePath, mtimeMs: 0 });
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  matches.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return matches[0]?.exePath || null;
+}
+
+export function createClaudeCliWakeup({
+  store,
+  eventBus,
+  stateDir,
+  proxyPath = DEFAULT_PROXY_PATH,
+  spawnFn = spawn,
+  findExeFn = () => findEmbeddedClaudeCodeExe(process.env),
+  graceMs = CLAUDE_WAKEUP_GRACE_MS,
+  timeoutMs = CLAUDE_WAKEUP_TIMEOUT_MS,
+  maxPerHour = CLAUDE_WAKEUP_MAX_PER_HOUR
+}) {
+  const attemptedTaskIds = new Set();
+  const hourlyLog = [];
+  const fifoQueue = [];
+  const pendingTimers = new Set();
+  let activeChild = null;
+  let running = false;
+  let disposed = false;
+
+  const killChildTree = (child) => {
+    if (!child) return;
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 });
+      } else {
+        child.kill('SIGTERM');
+      }
+    } catch {
+      // Ignore kill errors on already-exited process
+    }
+  };
+
+  const runNext = () => {
+    if (disposed || running || fifoQueue.length === 0) return;
+    const task = fifoQueue.shift();
+    if (!task) return;
+
+    const latest = store.getTask(task.taskId);
+    if (!latest || latest.status !== 'QUEUED' || !store.isClaudeWakeupEnabled()) {
+      runNext();
+      return;
+    }
+
+    const exePath = findExeFn();
+    if (!exePath) {
+      store.recordClaudeWakeupEvent({
+        taskId: task.taskId,
+        workspaceId: task.workspaceId,
+        dispatched: false,
+        reason: 'binary_not_found'
+      });
+      eventBus.emit('board:updated');
+      runNext();
+      return;
+    }
+
+    running = true;
+    const startedMs = Date.now();
+    const tmpCfgPath = join(stateDir, `claude-wakeup-mcp-${randomUUID().slice(0, 8)}.json`);
+    const mcpConfig = {
+      mcpServers: {
+        'claude-bridge': {
+          command: process.execPath,
+          args: [resolve(proxyPath), '--peer', 'claude-desktop', '--state-dir', resolve(stateDir)]
+        }
+      }
+    };
+    writeOwnerOnlyFile(tmpCfgPath, `${JSON.stringify(mcpConfig, null, 2)}\n`);
+
+    const args = [
+      '-p',
+      '--output-format',
+      'json',
+      '--permission-mode',
+      'plan',
+      '--allowedTools',
+      'Read,Grep,Glob,mcp__claude-bridge__bridge_claim_task,mcp__claude-bridge__bridge_submit_result,mcp__claude-bridge__bridge_renew_claim',
+      '--disallowedTools',
+      'Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch',
+      '--strict-mcp-config',
+      '--mcp-config',
+      tmpCfgPath,
+      '--no-session-persistence'
+    ];
+
+    const promptText =
+      `[claude-bridge auto-wakeup read-only] Hai ricevuto un incarico di sola analisi (taskId: ${task.taskId}, capability: ${task.capability}) ` +
+      `sul workspace autorizzato ${task.workspaceRoot}. ` +
+      `Esegui UN solo bridge_claim_task(workspaceRoot: "${task.workspaceRoot}", waitSeconds: 0), ` +
+      `lavora esclusivamente in lettura entro allowedFiles senza uscire dal perimetro, ` +
+      `e consegna sempre il risultato con bridge_submit_result(taskId: "${task.taskId}", ...).`;
+
+    let child;
+    try {
+      child = spawnFn(exePath, args, {
+        cwd: task.workspaceRoot,
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    } catch (err) {
+      try { unlinkSync(tmpCfgPath); } catch { /* ignore */ }
+      running = false;
+      store.recordClaudeWakeupEvent({
+        taskId: task.taskId,
+        workspaceId: task.workspaceId,
+        dispatched: false,
+        reason: err instanceof Error ? err.message : 'spawn_failed',
+        durationMs: Date.now() - startedMs
+      });
+      eventBus.emit('board:updated');
+      runNext();
+      return;
+    }
+
+    activeChild = child;
+    let capturedBytes = 0;
+    const drain = (chunk) => {
+      capturedBytes += chunk ? chunk.length : 0;
+      if (capturedBytes > CLAUDE_WAKEUP_MAX_OUTPUT_BYTES && child.stdout) {
+        child.stdout.pause();
+      }
+    };
+    if (child.stdout) child.stdout.on('data', drain);
+    if (child.stderr) child.stderr.on('data', drain);
+    if (child.stdin) {
+      try {
+        child.stdin.write(`${promptText}\n`);
+        child.stdin.end();
+      } catch {
+        // Ignore broken stdin pipe
+      }
+    }
+
+    let timedOut = false;
+    const hardTimer = setTimeout(() => {
+      timedOut = true;
+      killChildTree(child);
+    }, timeoutMs);
+    if (typeof hardTimer.unref === 'function') hardTimer.unref();
+
+    let finished = false;
+    const onFinished = (code, errReason = null) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(hardTimer);
+      activeChild = null;
+      running = false;
+      try { unlinkSync(tmpCfgPath); } catch { /* ignore */ }
+
+      const durationMs = Date.now() - startedMs;
+      const ok = !timedOut && !errReason && code === 0;
+      store.recordClaudeWakeupEvent({
+        taskId: task.taskId,
+        workspaceId: task.workspaceId,
+        dispatched: ok,
+        reason: timedOut ? 'timeout' : errReason || (code !== 0 ? `exit_${code}` : null),
+        exitCode: typeof code === 'number' ? code : null,
+        durationMs
+      });
+      eventBus.emit('board:updated');
+      runNext();
+    };
+
+    child.once('error', (err) => onFinished(null, err instanceof Error ? err.message : 'child_error'));
+    child.once('close', (code) => onFinished(code, null));
+  };
+
+  const trigger = async (task) => {
+    if (disposed) return { wakeupStatus: 'QUEUED', reason: 'daemon_closing' };
+    if (!store.isClaudeWakeupEnabled()) {
+      return { wakeupStatus: 'QUEUED', reason: 'claude_wakeup_disabled' };
+    }
+    if (task.origin === 'human-web') {
+      return { wakeupStatus: 'QUEUED', reason: 'human_web_forbidden' };
+    }
+    if (!CLAUDE_WAKEUP_READONLY_CAPABILITIES.has(task.capability)) {
+      return { wakeupStatus: 'QUEUED', reason: 'write_capability_not_auto_woken' };
+    }
+    if ((task.correlationDepth || 1) > 1 || (task.round || 1) > 1) {
+      return { wakeupStatus: 'QUEUED', reason: 'depth_or_round_capped' };
+    }
+    if (attemptedTaskIds.has(task.taskId)) {
+      return { wakeupStatus: 'QUEUED', reason: 'already_attempted' };
+    }
+    const now = Date.now();
+    while (hourlyLog.length > 0 && now - hourlyLog[0] > 3600_000) hourlyLog.shift();
+    if (hourlyLog.length >= maxPerHour) {
+      return { wakeupStatus: 'QUEUED', reason: 'hourly_cap_reached' };
+    }
+
+    attemptedTaskIds.add(task.taskId);
+    hourlyLog.push(now);
+
+    const scheduleTimer = setTimeout(() => {
+      pendingTimers.delete(scheduleTimer);
+      if (disposed) return;
+      const current = store.getTask(task.taskId);
+      if (!current || current.status !== 'QUEUED') return;
+      fifoQueue.push(current);
+      runNext();
+    }, Math.max(0, Number(graceMs) || 0));
+    if (typeof scheduleTimer.unref === 'function') scheduleTimer.unref();
+    pendingTimers.add(scheduleTimer);
+
+    return { wakeupStatus: 'DISPATCHED_TO_CLAUDE_CLI' };
+  };
+
+  const dispose = () => {
+    disposed = true;
+    for (const t of pendingTimers) clearTimeout(t);
+    pendingTimers.clear();
+    fifoQueue.length = 0;
+    if (activeChild) killChildTree(activeChild);
+  };
+
+  return { trigger, dispose };
+}
 
 export function isPrivateLanAddress(rawAddr) {
   if (typeof rawAddr !== 'string' || !rawAddr.trim()) return false;
@@ -430,17 +691,37 @@ export async function startBridgeDaemon(options = {}) {
     };
   };
 
+  // Ensure opt-in Claude auto-wakeup always starts OFF on daemon startup
+  store.db
+    .prepare("INSERT INTO session_meta (key, value) VALUES ('claude_wakeup_enabled', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
+    .run();
+
+  const claudeWakeupController = createClaudeCliWakeup({
+    store,
+    eventBus,
+    stateDir,
+    proxyPath: options.proxyPath || DEFAULT_PROXY_PATH,
+    spawnFn: options.claudeSpawnFn || spawn,
+    findExeFn: options.findClaudeExeFn || (() => findEmbeddedClaudeCodeExe(leaseEnv)),
+    graceMs: options.claudeWakeupGraceMs ?? CLAUDE_WAKEUP_GRACE_MS,
+    timeoutMs: options.claudeWakeupTimeoutMs ?? CLAUDE_WAKEUP_TIMEOUT_MS,
+    maxPerHour: options.claudeWakeupMaxPerHour ?? CLAUDE_WAKEUP_MAX_PER_HOUR
+  });
+  const wakeClaudeFn = options.wakeClaudeFn || claudeWakeupController.trigger;
+
   const mcpHandler = createBridgeMcpHandler({
     store,
     eventBus,
     wakeAntigravityFn,
+    wakeClaudeFn,
     loadUiHtmlFn,
     getDashboardShareFn: buildDashboardSharePayload,
     getDaemonStatusFn: () => ({
       pid: process.pid,
       port: actualPort,
       startedAtMs,
-      lsLeasePresent: Boolean(readLsLease(stateDir, leaseEnv))
+      lsLeasePresent: Boolean(readLsLease(stateDir, leaseEnv)),
+      claudeWakeupEnabled: store.isClaudeWakeupEnabled()
     })
   });
 
@@ -475,6 +756,7 @@ export async function startBridgeDaemon(options = {}) {
     }
     sseClients.clear();
 
+    claudeWakeupController.dispose();
     await disableDashboardLan();
 
     await new Promise((resolveClose) => {
@@ -1167,6 +1449,30 @@ export async function startBridgeDaemon(options = {}) {
         sendJson(res, 200, { ok: true, ...info });
       } catch (err) {
         sendJson(res, err?.statusCode || 500, { error: err?.message || 'Failed to configure dashboard LAN listener.' });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/admin/claude-wakeup') {
+      if (authenticatedPeerKind !== 'antigravity') {
+        sendJson(res, 403, { error: 'Admin endpoints require antigravity peer credentials.' });
+        return;
+      }
+      if (!isLoopbackRemote(req.socket?.remoteAddress)) {
+        sendJson(res, 403, { error: 'Admin endpoints are restricted to loopback.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        if (typeof body?.enabled !== 'boolean') {
+          sendJson(res, 400, { error: 'Boolean field enabled is required.' });
+          return;
+        }
+        const claudeWakeupEnabled = store.setClaudeWakeupEnabled(body.enabled, 'admin-loopback');
+        eventBus.emit('board:updated');
+        sendJson(res, 200, { ok: true, claudeWakeupEnabled });
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { error: err?.message || 'Invalid payload.' });
       }
       return;
     }

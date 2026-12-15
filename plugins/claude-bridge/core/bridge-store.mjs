@@ -40,7 +40,11 @@ const EVENT_UI_KIND_MAP = Object.freeze({
   SESSION_RESUMED: 'SESSION_RESUMED',
   CHAT_PROMPT_SENT: 'CHAT_PROMPT_SENT',
   WEB_CHAT_PAUSED: 'WEB_CHAT_PAUSED',
-  WEB_CHAT_RESUMED: 'WEB_CHAT_RESUMED'
+  WEB_CHAT_RESUMED: 'WEB_CHAT_RESUMED',
+  WAKEUP_CLAUDE_DISPATCHED: 'WAKEUP_CLAUDE_DISPATCHED',
+  WAKEUP_CLAUDE_FAILED: 'WAKEUP_CLAUDE_FAILED',
+  CLAUDE_WAKEUP_ENABLED: 'CLAUDE_WAKEUP_ENABLED',
+  CLAUDE_WAKEUP_DISABLED: 'CLAUDE_WAKEUP_DISABLED'
 });
 
 function truncateText(value, maxLen = 240) {
@@ -105,6 +109,21 @@ function sanitizeEventPayload(kind, rawPayload) {
     case 'WEB_CHAT_RESUMED':
       return {
         webChatEnabled: Boolean(src.webChatEnabled)
+      };
+    case 'WAKEUP_CLAUDE_DISPATCHED':
+      return {
+        durationMs: Number.isFinite(src.durationMs) ? src.durationMs : null
+      };
+    case 'WAKEUP_CLAUDE_FAILED':
+      return {
+        reason: truncateText(String(src.reason || 'claude_wakeup_failed'), 120),
+        exitCode: Number.isFinite(src.exitCode) ? src.exitCode : null,
+        durationMs: Number.isFinite(src.durationMs) ? src.durationMs : null
+      };
+    case 'CLAUDE_WAKEUP_ENABLED':
+    case 'CLAUDE_WAKEUP_DISABLED':
+      return {
+        claudeWakeupEnabled: Boolean(src.claudeWakeupEnabled)
       };
     default:
       return {};
@@ -239,6 +258,7 @@ export class BridgeStore {
 
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('collaboration_active', '1');
       INSERT OR IGNORE INTO session_meta (key, value) VALUES ('web_chat_enabled', '1');
+      INSERT OR IGNORE INTO session_meta (key, value) VALUES ('claude_wakeup_enabled', '0');
       CREATE INDEX IF NOT EXISTS idx_tasks_queue ON tasks(target_peer, status, created_at_ms);
       CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at_ms DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at_ms DESC);
@@ -468,6 +488,59 @@ export class BridgeStore {
       .prepare("SELECT value FROM session_meta WHERE key = 'web_chat_enabled'")
       .get();
     return row ? row.value === '1' : true;
+  }
+
+  setClaudeWakeupEnabled(enabled, senderPeer = 'system', nowMs = Date.now()) {
+    const next = Boolean(enabled);
+    this.db
+      .prepare(
+        `INSERT INTO session_meta (key, value) VALUES ('claude_wakeup_enabled', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(next ? '1' : '0');
+    this.db
+      .prepare(
+        `INSERT INTO audit_events (event_id, task_id, workspace_id, sender_peer, kind, payload_json, created_at_ms)
+         VALUES (?, NULL, NULL, ?, ?, ?, ?)`
+      )
+      .run(
+        randomUUID(),
+        String(senderPeer || 'system'),
+        next ? 'CLAUDE_WAKEUP_ENABLED' : 'CLAUDE_WAKEUP_DISABLED',
+        JSON.stringify({ claudeWakeupEnabled: next }),
+        nowMs
+      );
+    return next;
+  }
+
+  isClaudeWakeupEnabled() {
+    const row = this.db
+      .prepare("SELECT value FROM session_meta WHERE key = 'claude_wakeup_enabled'")
+      .get();
+    return row ? row.value === '1' : false;
+  }
+
+  recordClaudeWakeupEvent({
+    taskId,
+    workspaceId = null,
+    dispatched = false,
+    reason = null,
+    exitCode = null,
+    durationMs = null,
+    nowMs = Date.now()
+  }) {
+    const kind = dispatched ? 'WAKEUP_CLAUDE_DISPATCHED' : 'WAKEUP_CLAUDE_FAILED';
+    const payload = dispatched
+      ? { durationMs }
+      : { reason: reason || 'claude_wakeup_failed', exitCode, durationMs };
+    const eventId = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO audit_events (event_id, task_id, workspace_id, sender_peer, kind, payload_json, created_at_ms)
+         VALUES (?, ?, ?, 'bridge-daemon', ?, ?, ?)`
+      )
+      .run(eventId, taskId || null, workspaceId || null, kind, JSON.stringify(payload), nowMs);
+    return { eventId, taskId, kind, createdAtMs: nowMs };
   }
 
   countActiveWebTasks() {

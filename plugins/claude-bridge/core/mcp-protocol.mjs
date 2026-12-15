@@ -68,6 +68,7 @@ export function createBridgeMcpHandler(deps) {
     store,
     eventBus,
     wakeAntigravityFn = null,
+    wakeClaudeFn = null,
     loadUiHtmlFn = () => DEFAULT_FALLBACK_HTML,
     getDaemonStatusFn = () => ({}),
     getDashboardShareFn = null,
@@ -431,11 +432,17 @@ export function createBridgeMcpHandler(deps) {
           });
           eventBus.emit('board:updated');
         }
+      } else if (task.targetPeer === 'claude-desktop' && typeof wakeClaudeFn === 'function') {
+        wakeup = await wakeClaudeFn(task);
       }
 
       const wakeWarning =
         task.targetPeer === 'antigravity' && wakeup.wakeupStatus !== 'DISPATCHED_TO_LS'
           ? `Risveglio automatico di Antigravity non disponibile (${wakeup.reason || wakeup.wakeupStatus}). L'incarico ${task.taskId} è salvato in coda su SQLite e va prelevato manualmente in Antigravity.`
+          : null;
+      const nextStepHint =
+        task.targetPeer === 'claude-desktop' && wakeup.wakeupStatus !== 'DISPATCHED_TO_CLAUDE_CLI'
+          ? 'Controlla gli incarichi in coda su claude-bridge'
           : null;
 
       if (waitPromise) {
@@ -444,7 +451,8 @@ export function createBridgeMcpHandler(deps) {
           task: finalTask,
           wakeupStatus: wakeup.wakeupStatus,
           ...(wakeup.conversationId ? { conversationId: wakeup.conversationId } : {}),
-          ...(wakeWarning ? { warning: wakeWarning } : {})
+          ...(wakeWarning ? { warning: wakeWarning } : {}),
+          ...(nextStepHint ? { nextStepHint } : {})
         });
       }
 
@@ -452,7 +460,8 @@ export function createBridgeMcpHandler(deps) {
         task,
         wakeupStatus: wakeup.wakeupStatus,
         ...(wakeup.conversationId ? { conversationId: wakeup.conversationId } : {}),
-        ...(wakeWarning ? { warning: wakeWarning } : {})
+        ...(wakeWarning ? { warning: wakeWarning } : {}),
+        ...(nextStepHint ? { nextStepHint } : {})
       });
     }
 

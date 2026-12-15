@@ -306,6 +306,8 @@ function parseCliArgs(argv) {
     lanPort: 8765,
     chatOff: false,
     chatOn: false,
+    claudeWakeupOn: false,
+    claudeWakeupOff: false,
     waitTask: '',
     timeoutSeconds: 180,
     stopDaemon: false,
@@ -332,6 +334,8 @@ function parseCliArgs(argv) {
     else if (arg === '--lan-off') opts.lanOff = true;
     else if (arg === '--chat-off') opts.chatOff = true;
     else if (arg === '--chat-on') opts.chatOn = true;
+    else if (arg === '--claude-wakeup-on') opts.claudeWakeupOn = true;
+    else if (arg === '--claude-wakeup-off') opts.claudeWakeupOff = true;
     else if (arg === '--lan-port' && argv[i + 1]) {
       const p = Number(argv[++i]);
       if (Number.isInteger(p) && p >= 0 && p <= 65535) opts.lanPort = p;
@@ -515,6 +519,36 @@ async function runCli(argv) {
             2
           )
         : `Configurazione Claude Desktop aggiornata: ${targetConfigPath}${backupPath ? ` (backup: ${backupPath})` : ''}${codeTabRegistered ? ' · Scheda Code (--scope user): registrata' : ''}`
+    );
+    return;
+  }
+
+  if (opts.claudeWakeupOn || opts.claudeWakeupOff) {
+    const daemon = await queryDaemonHealth(stateDir);
+    if (!daemon.running || !daemon.info?.endpoint) {
+      const msg = 'Demone Claude Bridge non attivo. Avvia prima una sessione MCP.';
+      console.log(opts.json ? JSON.stringify({ ok: false, error: msg }) : msg);
+      process.exitCode = 1;
+      return;
+    }
+    const agyToken = ensureBridgeToken(stateDir, 'antigravity');
+    const res = await fetch(daemon.info.endpoint.replace(/\/mcp$/, '/admin/claude-wakeup'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${agyToken}`
+      },
+      body: JSON.stringify({ enabled: Boolean(opts.claudeWakeupOn) }),
+      signal: AbortSignal.timeout(3000)
+    });
+    const out = await res.json().catch(() => ({ ok: res.ok, claudeWakeupEnabled: Boolean(opts.claudeWakeupOn) }));
+    if (!res.ok) process.exitCode = 1;
+    console.log(
+      opts.json
+        ? JSON.stringify(out, null, 2)
+        : out.claudeWakeupEnabled
+          ? 'Risveglio automatico Claude attivo (opt-in, solo analisi plan_stress_test/blind_diff_review, max 1 processo, 6/ora).'
+          : 'Risveglio automatico Claude disattivato.'
     );
     return;
   }
