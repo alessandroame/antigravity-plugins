@@ -88,6 +88,12 @@ NEVER use `flex-wrap: wrap` on frequent filter/time pills:
 </div>
 ```
 
+### E. Physical-Scale & Retinal Angular-Acuity Gate (High-PPI Wearables & Field Displays)
+NEVER judge text, numeral, hand, or icon legibility on high-PPI compact screens (`>= 250 PPI` smartwatches, bike computers, handheld field instruments) solely from raw pixel screenshots displayed on desktop monitors (`~96–110 PPI`, causing `2.5x–3.5x` false linear magnification):
+- Convert every critical element from pixels to physical millimeters (`mm = px * 25.4 / PPI`) and subtended visual angle at operating viewing distance `d_mm` (`arcmin = 2 * atan(mm / (2 * d_mm)) * 10800 / pi`).
+- Enforce ISO 9241-303:2011 / WCAG 2.1 angular floors: primary glanceable readouts `>= 20 arcmin`, reading text `>= 16 arcmin`, compact subscript floor `>= 12 arcmin`, and stroke/aperture width `>= 2.0 arcmin` surviving a `1.0 arcmin` Snellen `20/20` Gaussian eye PSF in linear sRGB with `>= 4.5:1` post-PSF text contrast.
+- Visually inspect a downsampled `1:1` physical-scale eye-PSF raster via `read_file` before presenting previews or signing off typography/icon legibility.
+
 ---
 
 ## 3. Pre-Release Verification Checklist
@@ -98,4 +104,5 @@ NEVER use `flex-wrap: wrap` on frequent filter/time pills:
 | **Sunlight Contrast** | `>= 4.5:1` (AA) / `>= 7:1` (AAA) | Contrast check |
 | **Horizontal Overflow** | `0 px` on `360px` viewport | `ui-geometry-probe.js` |
 | **Interaction Feedback** | `< 100ms` (`:active` state) | CSS/UI smoke test |
+| **Physical & Angular Scale (Wearables)** | `>= 16–20 arcmin` text, `>= 2.0 arcmin` stroke | `mm / arcmin` + `1:1` eye-PSF preview |
 | **Icon Clutter** | `0` decorative emojis in headings | Code scan |
